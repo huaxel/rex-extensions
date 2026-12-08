@@ -298,6 +298,7 @@ so in the extension's `test/run.sh` and skip loudly rather than quietly.
 | restyle something | a block method (`set_theme`) | [`appearance`](../extensions/appearance/init.lua) |
 | open a full-window view | `new_split` + `zoom_block` | `M.tab_new` in [`rex-ladybird`](../extensions/rex-ladybird/init.lua) |
 | a question that outlives a tab switch | a card pane + an answer file | [`ask.lua`](../examples/kitty-card/ask.lua) |
+| audit every pane in every session | `session.list` + `session.view` + a block method per pane | [`resume-doctor`](../extensions/resume-doctor/init.lua) |
 | a program outside Rex that drives it | CLI + API | [`ladyctl`](../extensions/rex-ladybird/bin/ladyctl), [`rexchat`](../extensions/rexchat/bin/rexchat) |
 
 To ask a question in the app and return the answer to a shell script, use `rex do`

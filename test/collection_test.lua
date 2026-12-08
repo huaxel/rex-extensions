@@ -31,7 +31,7 @@ do
   local C = collection()
   local result = C.setup{}
   t.check("no extension is skipped in a full checkout", #result.skipped == 0, table.concat(result.skipped, ", "))
-  t.check("every extension reports as loaded", #result.loaded == 3, #result.loaded)
+  t.check("every extension reports as loaded", #result.loaded == 4, #result.loaded)
   local names = table.concat(action_names(), " ")
   t.check("the palette extension registered its action", names:find("terminal_theme", 1, true) ~= nil, names)
   t.check("the browser extension registered all eight", (function()
@@ -42,6 +42,7 @@ do
     return count == 8
   end)(), names)
   t.check("the launcher registered its action", names:find("tui_launcher", 1, true) ~= nil, names)
+  t.check("the resume doctor registered its action", names:find("resume_doctor", 1, true) ~= nil, names)
 end
 
 t.section("a partial install loads only what it names")

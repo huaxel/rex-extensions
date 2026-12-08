@@ -15,7 +15,7 @@ local MODULE_DIR = (debug.getinfo(1, "S").source or ""):gsub("^@", ""):match("^(
 -- Extensions that provide a module. A directory in extensions/ with an
 -- init.lua belongs here; test/manifest_check.py fails when the two drift.
 -- Order matters only when one extension calls another's action at load time.
-local MODULES = { "appearance", "rex-ladybird", "tui-launcher" }
+local MODULES = { "appearance", "resume-doctor", "rex-ladybird", "tui-launcher" }
 
 -- Require from a checkout, before the installer's symlinks are consulted, so
 -- `rex do` on a script in this repository works with nothing installed.

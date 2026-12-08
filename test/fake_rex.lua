@@ -53,6 +53,13 @@ function Fake:reset()
   self.pick_answers = {} -- queued { value, reason } replies to rex.ui.pick
   self.split_result = nil -- what rex.session.new_split returns
   self.busy_ports = {} -- ports nc -z reports as open
+  self.block_replies = {} -- [method][block_id] = reply, for block methods the fake has no model of
+end
+
+-- Answer a block method for one block, e.g. program_resume_records.
+function Fake:on_block(method, block_id, reply)
+  self.block_replies[method] = self.block_replies[method] or {}
+  self.block_replies[method][block_id] = reply
 end
 
 -- Every recorded call of one tool, in order.
@@ -158,7 +165,7 @@ function Fake:api()
       if method == "session.list" then
         local sessions = {}
         for _, session in ipairs(fake.sessions) do
-          sessions[#sessions + 1] = { session_id = session.session_id }
+          sessions[#sessions + 1] = { session_id = session.session_id, label = session.label }
         end
         return { sessions = sessions }
       elseif method == "session.view" then
@@ -192,6 +199,8 @@ function Fake:api()
         elseif method == "set_theme" then
           return { ok = true, theme = (params or {}).background }
         end
+        local replies = fake.block_replies[method]
+        if replies ~= nil then return replies[block_id] end
         return nil
       end,
     },

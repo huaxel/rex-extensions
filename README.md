@@ -13,6 +13,7 @@ installer, and a shared test rig; you can take one extension and ignore the rest
 | [`rex-ladybird`](extensions/rex-ladybird/) | A real browser in a Rex pane: pick an address from Chrome's history, follow a page's links, click its controls, switch tabs. Plus `ladyctl`, which drives the same browser from a script or an agent with no Rex at all | a Ladybird build with terminal mode |
 | [`tui-launcher`](extensions/tui-launcher/) | One key, a list of the tools you actually run (from atuin history), launched in the focused pane's folder | `atuin`, `sqlite3` |
 | [`appearance`](extensions/appearance/) | Terminal palettes applied through the terminal's own `set_theme`, Tokyo Night included, no restart | nothing |
+| [`resume-doctor`](extensions/resume-doctor/) | Which panes come back after a server restart, why the others will not, and the trust rule that would fix them | nothing |
 | [`rexchat`](extensions/rexchat/) | A read-only local web view of sessions as conversations, sorted by which one is waiting on you | `python3` |
 
 [`docs/extending-rex.md`](docs/extending-rex.md) is the guide: every surface Rex
@@ -78,6 +79,7 @@ rex.bind("ctrl+b>c", "ladybird_click")
 rex.bind("ctrl+b>n", "ladybird_tab_new")
 rex.bind("ctrl+b>b", "ladybird_tabs")
 rex.bind("ctrl+b>x", "ladybird_tab_close")
+rex.bind("ctrl+b>R", "resume_doctor")
 ```
 
 Then `rex config reload`, and `rex keymap` to check they were picked up.
