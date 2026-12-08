@@ -284,9 +284,9 @@ end
 t.section("the address comes from devtools, then the status line")
 do
   local M = fresh()
-  fake:on_exec("/tmp/ladyctl tabs", { ok = true, stdout = "Example Domain — https://example.com/\n" })
+  fake:on_exec("/tmp/ladyctl -b block:1 tabs", { ok = true, stdout = "Older — file:///older.html\n" })
   local result = M.url({ block_id = "block:1" })
-  t.check("devtools is preferred", result.url == "https://example.com/" and result.source == "devtools", result.source)
+  t.check("devtools is preferred", result.url == "file:///older.html" and result.source == "devtools", result.source)
 
   local M2 = fresh()
   fake:set_status("block:1", "Example Domain — https://example.com/deep/path   ctrl-l url · ctrl-r reload")
@@ -301,11 +301,11 @@ end
 t.section("the controls on the page are picked from a snapshot")
 do
   local M = fresh()
-  fake:on_exec("/tmp/ladyctl snapshot --list", { ok = true, stdout =
+  fake:on_exec("/tmp/ladyctl -b block:1 snapshot --list", { ok = true, stdout =
     "e1\tlink\tDocs\n" ..
     "e2\tbutton\t\n" ..
     "e3\tcheckbox\tRemember me\tchecked\n" })
-  fake:on_exec("/tmp/ladyctl click", { ok = true, stdout = "clicked\n" })
+  fake:on_exec("/tmp/ladyctl -b block:1 click", { ok = true, stdout = "clicked\n" })
   fake.pick_answers = { { value = { id = "e3" } } }
 
   local result = M.click_control({ block_id = "block:1" })
@@ -318,7 +318,7 @@ do
   t.check("the pick is clicked by ref", result.clicked == true and result.ref == "e3", result.ref)
   local click = fake:last_call("exec")
   t.check("through ladyctl, so the click is a real one",
-    table.concat(click.argv, " ") == "/tmp/ladyctl click e3", table.concat(click.argv, " "))
+    table.concat(click.argv, " ") == "/tmp/ladyctl -b block:1 click e3", table.concat(click.argv, " "))
 
   -- Cancelling is not an error, and nothing is clicked.
   fake.pick_answers = { { reason = "cancelled" } }
@@ -326,18 +326,57 @@ do
   t.check("cancelling changes nothing", none.clicked == false and none.reason == "cancelled", none.reason)
 
   -- A page with no controls is reported, not raised: tabs and error pages are real.
-  fake:on_exec("/tmp/ladyctl snapshot --list", { ok = true, stdout = "" })
+  fake:on_exec("/tmp/ladyctl -b block:1 snapshot --list", { ok = true, stdout = "" })
   local empty = M.click_control({ block_id = "block:1" })
   t.check("a page with no controls says so", empty.clicked == false and empty.reason == "no_controls",
     tostring(empty.reason))
 
   -- A click that fails is a failure: the page did not do what was asked.
-  fake:on_exec("/tmp/ladyctl snapshot --list", { ok = true, stdout = "e1\tlink\tDocs\n" })
+  fake:on_exec("/tmp/ladyctl -b block:1 snapshot --list", { ok = true, stdout = "e1\tlink\tDocs\n" })
   fake.pick_answers = { { value = "e1" } }
-  fake:on_exec("/tmp/ladyctl click", { ok = false, stderr = "no element e1" })
+  fake:on_exec("/tmp/ladyctl -b block:1 click", { ok = false, stderr = "no element e1" })
   local err = t.error_of(M.click_control, { block_id = "block:1" })
   t.check("a failed click is raised with ladyctl's reason",
     err ~= nil and err:find("no element e1", 1, true) ~= nil, tostring(err))
+end
+
+t.section("browser_open returns the new pane's exact tab, never the active neighbor")
+do
+  local M = fresh()
+  local ctx = { block_id = "block:1" }
+  fake.pick_answers = { { reason = "cancelled" } }
+  local cancelled = M.browser_open(ctx, {})
+  t.check("cancel before opening", not cancelled.opened and cancelled.reason == "cancelled")
+  fake:on_exec("/bin/sh -c command -v terminal-browser", { ok = true, stdout = "/bin/terminal-browser" })
+  fake:on_exec("env REX_BLOCK=block:2 /bin/terminal-browser ls --all --json", { ok = true, stdout = "listing" })
+  local function browser(block, key)
+    return { pane = { pane = block }, key = key, tabs = { { id = 1, targetId = "target" } } }
+  end
+  local other = browser("block:1", "neighbor")
+  local new = browser("block:2", "new")
+  local attempts = 0
+  rex.json = { decode = function()
+    attempts = attempts + 1
+    return { browsers = attempts == 1 and { other } or { other, new } }
+  end }
+  local result = M.browser_open(ctx, { url = "https://example.org" })
+  t.check("wait for exact pane", attempts == 2 and result.browser == "new" and result.tab == 1
+    and result.block_id == "block:2" and result.backend == "terminal-browser")
+  t.check("ephemeral mode never falls back to persistent", t.error_of(M.browser_open, ctx,
+    { session = "ephemeral", url = "https://example.org" }) ~= nil)
+  M.options.ephemeral_factory = "/bin/factory"
+  fake:on_exec("/bin/factory", { ok = true, stdout = "/run/test/client\n" })
+  fake:on_exec("env REX_BLOCK=block:2 /run/test/client ls --all --json", { ok = true, stdout = "private" })
+  local normal_decode = rex.json.decode
+  rex.json.decode = function(s)
+    if s == "private" then return { browsers = { { key = "isolated", tabs = new.tabs } } } end
+    return normal_decode(s)
+  end
+  local ep = M.browser_open(ctx, { session = "ephemeral", url = "https://example.org" })
+  t.check("isolated action returns its own client", ep.client == "/run/test/client" and ep.browser == "isolated")
+  new.tabs[2] = new.tabs[1]
+  local err = t.error_of(M.browser_open, ctx, { url = "https://example.org" })
+  t.check("multiple tabs fail closed", err and err:find("no unambiguous", 1, true))
 end
 
 t.section("every action is registered and callable")
@@ -346,7 +385,7 @@ do
   local names = {}
   for name in pairs(fake.actions) do names[#names + 1] = name end
   table.sort(names)
-  t.check("eight actions", #names == 8, table.concat(names, ", "))
+  t.check("nine actions", #names == 9, table.concat(names, ", "))
 
   -- Regression: the tab action reaches its helpers. A local defined after the
   -- action that calls it is nil, and only a real call shows that.

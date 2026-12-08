@@ -60,6 +60,65 @@ puts it there.
 The module locates `bin/ladyctl` beside itself, so a checkout works without the second
 symlink; it falls back to `~/.local/bin/ladyctl` for a config-directory install.
 
+## One address picker for two browsers
+
+`browser_open` always opens a **new pane** beside the caller. With no `url` it
+shows the history picker; with `url` it never prompts. The default backend is
+`terminal-browser` (its CLI must be on the Rex host's PATH). Ladybird is not
+required for that backend. To bind the picker, use `rex.bind("ctrl+b>w", "browser_open")`
+instead of the Ladybird-only binding above.
+
+```sh
+rex do browser_open url=https://example.org --json
+rex do browser_open backend=ladybird url=https://example.org --json
+```
+
+Both return `backend` and `block_id`. For terminal-browser, pass the returned
+`browser` and `tab` to `terminal-browser action --browser KEY --tab ID -- snapshot`.
+For Ladybird, use `ladyctl -b BLOCK_ID snapshot`. These are launch targets, not
+a promise that the page has finished loading. If terminal-browser starts but its
+tab is not identifiable within about three seconds, the action fails naming the
+new block and leaves that pane open; it never settles for another browser's tab.
+Existing `ladybird_open` still reuses a pane.
+
+From SSH, pass `-b BLOCK_ID` to `rex do browser_open` to select the anchor.
+The caller does not need to be inside a Rex pane. On NixOS, first check
+`terminal-browser --version` on the Rex host: the upstream Electron binary
+may need a Nix-wrapped launcher with its shared libraries on the search path.
+Version 0.15.9 can start Chromium headlessly when neither `DISPLAY` nor
+`WAYLAND_DISPLAY` is set; an X server is not always necessary.
+
+On NixOS the [browser package](../../nix/browser.nix) supplies the runtime
+libraries for the existing upstream install, without replacing its launcher.
+From the repository root:
+
+```sh
+nix-build -E 'with import <nixpkgs> {}; callPackage ./nix/browser.nix {}' -o rex-browser-result
+./rex-browser-result/bin/rex-terminal-browser --version
+rex do ./rex-browser-result/share/rex/browser.lua --action browser_open url=https://example.org --json
+```
+
+Keep the result symlink as a Nix GC root. Use its `bin/rex-terminal-browser`
+for agent commands too. To expose `browser_open` by name, load the packaged
+`share/rex/browser.lua` with `dofile` in your managed Rex config **instead** of
+also loading `rex-ladybird`. The script invocation does not require that change.
+
+### Disposable sessions on NixOS
+
+`rex do browser_open session=ephemeral url=https://example.org --json` uses a
+fresh terminal-browser process with an in-memory page partition and isolated
+runtime files on user tmpfs. For `action` commands use the **`client` path in
+the result**, with its `browser` and `tab`, not the normal launcher. Omit
+`session` for the usual persistent browser. Closing the pane ends its browsing
+session. Its detached agent helper expires after 30 seconds of inactivity;
+the next action reconnects if the pane is still open. Scratch files can remain in the user runtime directory until logout;
+this is not an anonymity or secure-erasure feature.
+
+This adapter uses Xvfb with authentication and no TCP listener. It targets the
+verified Linux 0.15.9 browser bundle by digest: upstream exposes a memory
+partition internally but not on its CLI. A different bundle requires review;
+the adapter does not edit the installed browser or change keyring settings.
+
 ## Why
 
 Ladybird's terminal mode already renders a real page in a Rex pane and exposes a

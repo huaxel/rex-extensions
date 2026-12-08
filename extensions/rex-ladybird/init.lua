@@ -87,6 +87,8 @@ local M = {
       HOME .. "/.config/microsoft-edge/Default/History",
     } or (HOME .. "/Library/Application Support/Google/Chrome/Default/History"),
     history_items = 400,
+    ephemeral_factory = false, -- allocates a private client per launch (NixOS)
+    terminal_browser = false, -- absolute launcher override, otherwise discover on PATH
   },
 }
 
@@ -243,10 +245,10 @@ end
 
 -- Ask ladyctl for the real URL and title over the DevTools server. The status
 -- line is truncated to the pane width, so it is only a fallback.
-local function devtools_metadata()
-  local stdout = run({ M.options.ladyctl, "tabs" })
+local function devtools_metadata(block_id)
+  local stdout = run({ M.options.ladyctl, "-b", block_id, "tabs" })
   if not stdout then return nil end
-  local title, url = stdout:match("^(.-) — (https?://%S+)")
+  local title, url = stdout:match("^(.-) — (%a[%w+.-]*:%S+)")
   if not url then return nil end
   return { title = title, url = url }
 end
@@ -559,10 +561,71 @@ function M.launch(ctx, url)
   return { opened = true, block_id = block_id, port = port, url = url }
 end
 
+-- Always launch a separate pane: the returned identity must not follow focus.
+function M.browser_open(ctx, args)
+  args = args or {}
+  local backend = args.backend or "terminal-browser"
+  if backend ~= "ladybird" and backend ~= "terminal-browser" then
+    raise("unknown browser backend: " .. tostring(backend))
+  end
+  local session = args.session or "persistent"
+  if session ~= "persistent" and session ~= "ephemeral" then raise("unknown browser session") end
+  local ephemeral = session == "ephemeral"
+  if ephemeral and (backend ~= "terminal-browser" or not M.options.ephemeral_factory) then
+    raise("ephemeral sessions need the packaged Nix terminal-browser launcher")
+  end
+  local url = args.url or pick_url(nil, backend .. ": open in a new pane")
+  if not url then return { opened = false, reason = "cancelled" } end
+  if url == "" or url:match("^%s*%-") or url:find("%c") then raise("invalid browser address") end
+  if not ctx.block_id then raise("browser_open needs an anchor block") end
+  if backend == "ladybird" then
+    local result = M.launch(ctx, url)
+    result.backend = backend
+    return result
+  end
+  local cli = M.options.terminal_browser or on_path("terminal-browser")
+  if ephemeral then
+    local path, why = run({ M.options.ephemeral_factory })
+    if not path then raise("cannot prepare ephemeral session: " .. tostring(why)) end
+    cli = path:gsub("%s+$", "")
+    if not cli:match("^/[^%c]+/client$") then raise("invalid ephemeral client path") end
+  end
+  if not cli then raise("terminal-browser is not on PATH") end
+  local pane, err = rex.session.new_split{
+    anchor_id = ctx.block_id, direction = "horizontal", side = "after", ratio = 0.60, focus = true,
+    layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell", label = backend,
+      options = { command = { cli, "open", "--no-merge", url } } },
+  }
+  if not pane then raise("could not open terminal-browser: " .. tostring(err)) end
+  local id = pane.block_id or (pane.block_ids and pane.block_ids[1]) or pane.id
+  if not id then raise("the new pane has no block") end
+  -- Startup is asynchronous. Never substitute the active browser or a URL match.
+  for attempt = 1, 16 do
+    -- A remote `rex do -b` can have no REX_BLOCK in its own environment.
+    -- Without it the CLI lists browsers but cannot map them to Rex panes.
+    local listing, why = run({ "env", "REX_BLOCK=" .. id, cli, "ls", "--all", "--json" })
+    if not listing then raise("cannot discover terminal-browser in " .. id .. ": " .. tostring(why)) end
+    local rows = rex.json.decode(listing)
+    for _, browser in ipairs(rows.browsers or {}) do
+      local matches = (ephemeral and #rows.browsers == 1) or
+        (not ephemeral and browser.pane and browser.pane.pane == id)
+      if matches and browser.key and #browser.tabs == 1 then
+        local tab = browser.tabs[1]
+        if tab.id and tab.targetId then
+          return { opened = true, backend = backend, block_id = id, browser = browser.key, tab = tab.id, url = url,
+            session = session, client = ephemeral and cli or nil }
+        end
+      end
+    end
+    if attempt < 16 then rex.exec({ "sleep", "0.2" }) end
+  end
+  raise("no unambiguous terminal-browser tab found in " .. id .. "; check terminal-browser ls --all --json")
+end
+
 function M.url(ctx)
   local block_id = target_block(ctx)
   if not block_id then raise("no Ladybird pane is open") end
-  local metadata = devtools_metadata()
+  local metadata = devtools_metadata(block_id)
   if metadata then
     return { block_id = block_id, url = metadata.url, title = metadata.title, source = "devtools" }
   end
@@ -575,7 +638,7 @@ end
 function M.links(ctx)
   local block_id = target_block(ctx)
   if not block_id then raise("no Ladybird pane is open") end
-  local stdout = run({ M.options.ladyctl, "links", "--limit", "300" })
+  local stdout = run({ M.options.ladyctl, "-b", block_id, "links", "--limit", "300" })
   if not stdout then raise("ladyctl could not list links (is --devtools running?)") end
   local items, seen = {}, {}
   for line in stdout:gmatch("[^\n]+") do
@@ -608,7 +671,7 @@ end
 function M.click_control(ctx)
   local block_id = target_block(ctx)
   if not block_id then raise("no Ladybird pane is open") end
-  local stdout, err = run({ M.options.ladyctl, "snapshot", "--list" })
+  local stdout, err = run({ M.options.ladyctl, "-b", block_id, "snapshot", "--list" })
   if not stdout then raise("ladyctl could not read the page: " .. tostring(err)) end
   local items = {}
   for line in stdout:gmatch("[^\n]+") do
@@ -636,7 +699,7 @@ function M.click_control(ctx)
     return { clicked = false, reason = "cancelled" }
   end
   local ref = type(choice) == "table" and choice.id or choice
-  local clicked, click_err = run({ M.options.ladyctl, "click", ref })
+  local clicked, click_err = run({ M.options.ladyctl, "-b", block_id, "click", ref })
   if not clicked then raise("could not click " .. tostring(ref) .. ": " .. tostring(click_err)) end
   return { clicked = true, block_id = block_id, ref = ref }
 end
@@ -690,6 +753,9 @@ function M.setup(opts)
   end
 
   local url_arg = { url = "string?" }
+
+  register("browser_open", "Browser: new pane…", "Open an address in a new terminal-browser or Ladybird pane.",
+    "Browser", M.browser_open, { backend = "string?", url = "string?", session = "string?" })
 
   register("ladybird_open", "Ladybird: open address…",
     "Pick from history or type an address, and load it in the Ladybird terminal pane.",

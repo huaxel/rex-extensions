@@ -443,6 +443,20 @@ class LadyctlTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "https://example.com/")
 
+    def test_url_fallback_captures_only_the_selected_pane(self) -> None:
+        with tempfile.TemporaryDirectory() as home, socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))  # owned but not listening
+            port = unused.getsockname()[1]
+            env, log, bins = self.pane_environment(Path(home))
+            Path(home, "state/rex-ladybird/tabs").write_text(f"block:2\t{port}\tfile:///older.html\n")
+            with (bins / "rex").open("a") as script:
+                script.write('echo "● Page — file:///older.html"\n')
+            result = self.run_cli("-b", "block:2", "url", environment=env)
+            self.assertEqual(result.stdout.strip(), "file:///older.html", result.stderr)
+            failed = self.run_cli("url", port=port, environment=env)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(log.read_text().splitlines(), ["capture -b block:2"])
+
     def test_an_ambiguous_target_asks_for_the_full_id(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             environment, _, _ = self.pane_environment(Path(home))

@@ -134,9 +134,8 @@ def apc(command: str, argument: str = "", target: str | None = None) -> None:
     terminal_write(payload, target)
 
 
-def status_line_url() -> str | None:
+def status_line_url(block: str | None) -> str | None:
     """Read the address off the status line, for panes started without --devtools."""
-    block = block_id()
     if not block:
         return None
     result = rex("capture", "-b", block, check=False)
@@ -344,7 +343,11 @@ def command_url(args) -> None:
     try:
         connection = connect(args)
     except SystemExit:
-        url = status_line_url()
+        # A port alone does not identify a Rex pane. Never substitute the
+        # remembered pane for an explicitly selected DevTools endpoint.
+        if args.port or (not args.block and os.environ.get("LADYCTL_PORT")):
+            raise
+        url = status_line_url(pane_block(args.block) if args.block else block_id())
         if url is None:
             raise
         emit(args, {"url": url, "source": "status-line"} if args.json else url)
