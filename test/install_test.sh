@@ -726,17 +726,31 @@ expect_absent "$tmp/config/rex/rex-extensions" "the collection link is gone"
 expect_link "$tmp/config/rex/appearance" "$root/extensions/appearance" "the extensions stay linked"
 
 echo
-echo "== removal works without rex on PATH"
+echo "== removal works without a rex that answers"
 fresh_account
 install_into >/dev/null 2>&1 || fail "the install succeeded"
+# A `rex` that can only fail, shadowing the real one, rather than a stripped
+# PATH: what this asks is whether removal survives Rex being unavailable, and a
+# bare /usr/bin:/bin also drops `dirname` on a host where coreutils is not there
+# (NixOS), which the installer is entitled to use.
+own_dir "$tmp/norex"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/norex/rex"
+chmod +x "$tmp/norex/rex"
 if env HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" PREFIX="$tmp/prefix" \
-    REX_CONFIG="$tmp/config/rex/init.lua" PATH=/usr/bin:/bin \
-    "$root/install.sh" --remove appearance >/dev/null 2>&1; then
+    REX_CONFIG="$tmp/config/rex/init.lua" PATH="$tmp/norex:$PATH" \
+    "$root/install.sh" --remove appearance >"$tmp/norex.log" 2>&1; then
     pass "it succeeds"
 else
-    fail "it succeeds"
+    fail "it succeeds" "$(cat "$tmp/norex.log")"
 fi
 expect_absent "$tmp/config/rex/appearance" "the link is gone"
+# Removal asks the server to reload, but only as a courtesy: a `rex` on PATH that
+# fails leaves a warning and an exit status of zero, not a half-removal.
+if grep -q "rex config reload failed" "$tmp/norex.log"; then
+    pass "and says the reload is what it could not do"
+else
+    fail "and says the reload is what it could not do" "$(cat "$tmp/norex.log")"
+fi
 
 echo
 if [ "$failed" -ne 0 ]; then
