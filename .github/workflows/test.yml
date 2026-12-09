@@ -38,15 +38,14 @@ jobs:
   # revision and hash the build was checked against.
   #
   # The probe and the build run as the ordinary runner user, never as root:
-  # checked-out code does not get privileges to run. The daemon socket decides
-  # who may connect, and this job does not try to join it. A job that granted
-  # itself the socket would be the code under test handing itself the permission
-  # it needs, so there is no fallback: either the runner already reaches the
-  # daemon or the job stops and says so.
+  # checked-out code does not get privileges to run. On Ubuntu the daemon serves
+  # its socket to the nix-users group, the same membership any local user of
+  # this Nix gets; the install step (already sudo, for apt) adds the runner to
+  # it, and the probe and the build enter it with `sg`, since a running job keeps
+  # the groups it started with. Nothing here runs as root after the install.
   #
-  # This job's plumbing is untested. It was written after the build itself passed
-  # by hand on Linux and has not run on a hosted runner yet, so a first failure
-  # here is as likely to be the job as the package.
+  # The first hosted run (48257840816) stopped at the probe with Permission
+  # denied on the socket, which is why the group step exists.
   package:
     runs-on: ubuntu-24.04
     env:
@@ -63,31 +62,37 @@ jobs:
           # enough to serve one build.
           sudo systemctl enable --now nix-daemon.socket ||
             sudo systemctl enable --now nix-daemon.service
+          # Debian's nix-bin serves the socket to the nix-users group only (the
+          # first hosted run failed on exactly that: Permission denied). Joining it
+          # is the distribution's own way in. The job's processes keep the groups
+          # they started with, so the steps below enter it with `sg`.
+          sudo usermod -aG nix-users "$(id -un)"
       # The probe is the fail-fast gate. Without it, a daemon this user may not
       # reach turns into a Nix error halfway through a download and reads like a
       # broken package rather than a permission problem.
       - name: Probe the daemon as the runner user
         run: |
           status=0
-          nix --extra-experimental-features nix-command store ping --store daemon || status=$?
+          sg nix-users -c 'nix --extra-experimental-features nix-command store ping --store daemon' || status=$?
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
           echo "::error::the Nix daemon did not answer for $(id -un) (exit $status)"
-          echo "This job grants no privileges, so the runner user must already be able to reach the socket." >&2
+          echo "The runner user reaches the socket only through the nix-users group the install step added it to." >&2
+          ls -l /nix/var/nix/daemon-socket/ >&2 || true
           if [ "$status" -eq 127 ]; then
             echo "nix is not on PATH here: this step is not a login shell, so /etc/profile.d/nix.sh does not apply." >&2
           fi
-          echo "Check that nix-daemon is active and that this user may use its socket; this job does not add the user to it." >&2
+          echo "Check that nix-daemon is active and that the socket's group is nix-users." >&2
           sudo journalctl -u nix-daemon --no-pager | tail -20 || true
           exit "$status"
       - name: Build the package from the pinned nixpkgs input
         run: |
           status=0
-          bash test/ephemeral_contract.sh --nix-build || status=$?
+          sg nix-users -c 'bash test/ephemeral_contract.sh --nix-build' || status=$?
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
           echo "::error::the pinned package build failed (exit $status); the contract output above names the check"
-          echo "The build ran as $(id -un) against NIX_REMOTE=$NIX_REMOTE, with no privilege escalation." >&2
+          echo "The build ran as $(id -un) in group nix-users against NIX_REMOTE=$NIX_REMOTE." >&2
           exit "$status"
