@@ -16,6 +16,17 @@
 # whatever is linked. Removal only touches symlinks this checkout's installer
 # could have made: a directory, or a link that points somewhere else, is
 # somebody's work and is refused.
+#
+# Installing refuses the same things, before it starts: every link it would make
+# is checked first, and a destination that is a file, a directory, or a link
+# into somewhere else stops the run before a link is made or the config is
+# touched. A link it already made is left as it is. In both directions the
+# remedy is the same: look at the file, then move it yourself.
+#
+# Every destination is passed to the checks and to the linking as an argument:
+# there is no line-per-link text in between, so a path with a space, a tab or a
+# newline in it is used whole. An extension is one directory in extensions/:
+# `../elsewhere` is refused as a name rather than followed.
 set -eu
 
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -29,6 +40,14 @@ legacy_line='require("rex-ladybird").setup{}'
 fail() {
     echo "rex-extensions: $*" >&2
     exit 1
+}
+
+# An extension name is one directory in extensions/, never a path: `..` and
+# `a/b` are refused before either can become a destination.
+check_name() {
+    case "$1" in
+        ""|.|..|*/*) fail "not an extension name: $1" ;;
+    esac
 }
 
 every_extension() {
@@ -70,9 +89,7 @@ esac
 if [ "$remove" = 1 ]; then
     removed=""
     for name in "$@"; do
-        case "$name" in
-            */*|"") fail "not an extension name: $name" ;;
-        esac
+        check_name "$name"
         link="$config_dir/$name"
         if [ -L "$link" ]; then
             target=$(readlink -- "$link")
@@ -118,59 +135,144 @@ fi
 command -v rex >/dev/null 2>&1 ||
     fail "the rex command is not on PATH. See https://www.superlogical.com/rex/docs/installation"
 
+# 3b. Which extensions, as directories. The list stays arguments from here to
+#     the linking: no name is written down and read back, so no name is ever
+#     recovered by splitting text.
 if [ "$#" -eq 0 ]; then
-    # The output is one name per line and the split is the point.
-    # shellcheck disable=SC2046
-    set -- $(every_extension)
+    set --
+    for path in "$extdir"/*/; do
+        [ -d "$path" ] || continue
+        set -- "$@" "${path%/}"
+    done
     [ "$#" -gt 0 ] || fail "$extdir has no extensions in it"
+else
+    pending=$#
+    while [ "$pending" -gt 0 ]; do
+        name=$1
+        shift
+        pending=$((pending - 1))
+        check_name "$name"
+        [ -d "$extdir/$name" ] ||
+            fail "no extension called '$name' (this checkout has: $(every_extension | tr '\n' ' '))"
+        set -- "$@" "$extdir/$name"
+    done
 fi
 
-selected=""
-for name in "$@"; do
-    [ -d "$extdir/$name" ] || fail "no extension called '$name' (this checkout has: $(every_extension | tr '\n' ' '))"
-    selected="$selected $name"
+installed=""
+for dir in "$@"; do
+    installed="$installed ${dir##*/}"
 done
 
-# 4. The collection, and the extension each name resolves to. Every link is a
-#    symlink so that `git pull` is the update, and none is forced over a
-#    directory: that one may be somebody's work.
-mkdir -p -- "$config_dir"
-link_module() {
-    target=$1
-    name=$2
-    if [ -L "$config_dir/$name" ]; then
-        rm -- "$config_dir/$name"
-    elif [ -e "$config_dir/$name" ]; then
-        fail "$config_dir/$name exists and is not a symlink. Move it aside, then run this again"
-    fi
-    ln -s -- "$target" "$config_dir/$name"
-    echo "linked $config_dir/$name -> $target"
+# 4. What this run would link, handed over as arguments. The checks below and
+#    the linking that follows walk this same list, so a conflict cannot be
+#    discovered after the earlier links are already in place. Nothing is
+#    flattened into a line-per-link text file: a destination with a tab or a
+#    newline in it arrives whole instead of splitting the record.
+each_helper() {
+    # $1 is called once per helper shipped by the extension directory in $2.
+    cb=$1
+    dir=$2
+    [ -d "$dir/bin" ] || return 0
+    for helper in "$dir/bin/"*; do
+        [ -f "$helper" ] || continue
+        "$cb" helper "$bindir/${helper##*/}" "$helper" "${dir##*/}"
+    done
 }
 
-link_module "$here" "rex-extensions"
-for name in $selected; do
-    [ -f "$extdir/$name/init.lua" ] || continue
-    link_module "$extdir/$name" "$name"
+each_link() {
+    # $1 is called with kind, destination, source and, for a helper, the
+    # extension that ships it. The arguments after it are extension
+    # directories. Modules first, then helpers, so the order is the same for
+    # every pass.
+    cb=$1
+    shift
+    "$cb" link "$config_dir/rex-extensions" "$here" ""
+    for dir in "$@"; do
+        [ -f "$dir/init.lua" ] || continue
+        "$cb" link "$config_dir/${dir##*/}" "$dir" ""
+    done
+    for dir in "$@"; do
+        each_helper "$cb" "$dir"
+    done
+}
+
+# One destination, one link. The same extension named twice, two extensions
+# shipping the same helper name, or an extension called rex-extensions put two
+# links on one destination; all are cheaper to hear about before anything is
+# made than to find half-linked.
+link_count=0
+count_link() {
+    link_count=$((link_count + 1))
+    return 0
+}
+each_link count_link "$@"
+
+# The destination of link number $want lands in want_dest, and $clash is the
+# first later link with that same destination. Only later ones count, so a pair
+# is reported once.
+link_index=0
+probe_link() {
+    link_index=$((link_index + 1))
+    if [ "$link_index" = "$want" ]; then
+        want_dest=$2
+    elif [ "$link_index" -gt "$want" ] && [ "$2" = "$want_dest" ]; then
+        clash=$2
+    fi
+    return 0
+}
+
+want=1
+while [ "$want" -le "$link_count" ]; do
+    link_index=0
+    want_dest=
+    clash=
+    each_link probe_link "$@"
+    [ -z "$clash" ] ||
+        fail "$clash would be linked twice: two extensions ship the same helper name, an extension is named rex-extensions, or one is named twice. Rename one, then run this again"
+    want=$((want + 1))
 done
 
-# 5. The helpers. Each extension may ship bin/, and a name that two extensions
-#    both used would be a collision worth hearing about rather than losing.
+# Every destination is one of three things: nothing there, this installer's own
+# link, or somebody else's work. The last one stops the run here, before a
+# directory is made, a link is written or the config is touched, so a
+# predictable conflict is a no-change outcome instead of a partial install. A
+# link into a different checkout is somebody else's too: only the text this run
+# would write counts as ours.
+preflight_link() {
+    kind=$1
+    dest=$2
+    src=$3
+    owner=$4
+    if [ "$kind" = helper ] && head -n 1 "$src" | grep -q python; then
+        require_python "$owner"
+    fi
+    if [ -L "$dest" ]; then
+        target=$(readlink -- "$dest")
+        [ "$target" = "$src" ] ||
+            fail "$dest points at $target, not at $src. Move it aside yourself, then run this again"
+    elif [ -e "$dest" ]; then
+        fail "$dest exists and is not a symlink this installer made. Move it aside yourself, then run this again"
+    fi
+    return 0
+}
+each_link preflight_link "$@"
+
+# 5. Making them. A destination the check above found absent is linked and one
+#    that was already this installer's link is left alone: nothing here forces
+#    or unlinks, and no link is followed into a directory.
+apply_link() {
+    dest=$2
+    src=$3
+    if [ -L "$dest" ]; then
+        echo "$dest is already linked"
+        return 0
+    fi
+    ln -s -- "$src" "$dest"
+    echo "linked $dest -> $src"
+}
+mkdir -p -- "$config_dir"
 mkdir -p -- "$bindir"
-linked=""
-for name in $selected; do
-    [ -d "$extdir/$name/bin" ] || continue
-    for helper in "$extdir/$name/bin"/*; do
-        [ -f "$helper" ] || continue
-        base=$(basename -- "$helper")
-        case " $linked " in
-            *" $base "*) fail "two extensions both ship a helper called $base" ;;
-        esac
-        linked="$linked $base"
-        if head -n 1 "$helper" | grep -q python; then require_python "$name"; fi
-        ln -sf -- "$helper" "$bindir/$base"
-        echo "linked $bindir/$base"
-    done
-done
+each_link apply_link "$@"
 
 if [ -d "$extdir/rex-ladybird" ] && [ -z "${LADYBIRD_BINARY:-}" ] && ! command -v ladybird >/dev/null 2>&1; then
     echo "rex-extensions: no ladybird on PATH and LADYBIRD_BINARY is unset. A pane needs a" >&2
@@ -223,4 +325,4 @@ case ":$PATH:" in
     *":$bindir:"*) ;;
     *) echo "Add $bindir to your PATH, for example: echo 'export PATH=\"$bindir:\$PATH\"' >> ~/.zshrc" ;;
 esac
-echo "done. installed:$selected"
+echo "done. installed:$installed"

@@ -51,6 +51,12 @@ for path in extensions/*/; do
     step "$name" bash "$path/test/run.sh"
 done
 
+# The Linux adapter is a shell fragment and a Node entry that only run on a
+# provisioned host. Their syntax, lint and digest refusal are cheap enough for
+# every run. The package build and the real Rex/browser lifecycle are not, and
+# stay explicit: test/ephemeral_contract.sh --nix-build, test/ephemeral_live.sh.
+step "ephemeral adapter contract" bash test/ephemeral_contract.sh
+
 if command -v shellcheck >/dev/null 2>&1; then
     step shellcheck shellcheck test/*.sh install.sh extensions/*/test/run.sh
 else

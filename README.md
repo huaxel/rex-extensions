@@ -55,6 +55,27 @@ the file again. Before keeping it the installer runs `rex config check`; if Rex 
 the result, the file is restored byte for byte. A config that no longer loads costs you
 every key you had, which is worse than not being installed.
 
+A destination the installer did not make is a refusal, not something to replace. It works
+out every link it is about to make — the collection, each extension, each helper — before
+it makes any of them, and stops if one is taken by a file, a directory, or a symlink into
+another checkout, naming the destination:
+
+```
+rex-extensions: /home/you/.local/bin/rexchat exists and is not a symlink this installer made. Move it aside yourself, then run this again
+```
+
+Nothing is linked and `init.lua` is untouched when that happens, so a conflict at the end
+of the list cannot leave half an install behind. A link the installer already made is left
+as it is, which is why running it twice changes nothing. There is no force flag: look at
+the file, decide whether you still need it, and move it yourself.
+
+That list is arguments, handed to the same function twice — once to check, once to link —
+so the checks and the linking cannot disagree about what a destination is. It is not a
+line-per-link file, so a destination containing a space, a tab or a newline is linked whole
+instead of being split into two paths. Two links on one destination — the same extension
+named twice, two extensions shipping the same helper name, an extension called
+`rex-extensions` — are refused in that same pass, before the first link is made.
+
 Name extensions to install only those, and use the same variables as before for a
 different prefix or another account's config:
 
@@ -63,6 +84,10 @@ different prefix or another account's config:
 PREFIX=/usr/local ./install.sh
 REX_CONFIG=/path/to/init.lua ./install.sh
 ```
+
+A name is one directory in `extensions/`, not a path to resolve: `./install.sh ..` and
+`./install.sh rex-ladybird/bin` are refused as names, before either can become a
+destination. In both directions, so removal refuses them too.
 
 Bindings are yours to choose, in the same `init.lua` — every action also appears in Rex's
 command palette, grouped by category. This is the set the extensions were built with:
@@ -85,9 +110,9 @@ rex.bind("ctrl+b>R", "resume_doctor")
 Then `rex config reload`, and `rex keymap` to check they were picked up.
 
 Removing one is the same command in reverse. It unlinks only what the installer could
-have made — a directory, or a symlink into somewhere else, is somebody's work and is
-refused — and it leaves the load line alone, because that line loads whatever is
-linked:
+have made — the same rule as installing: a directory, or a symlink into somewhere else,
+is somebody's work and is refused — and it leaves the load line alone, because that line
+loads whatever is linked:
 
 ```sh
 ./install.sh --remove tui-launcher
@@ -104,20 +129,30 @@ each extension also works on its own:
 require("rex-ladybird").setup{}
 ```
 
-`init.lua` at the root is the collection's own module. It puts
-`extensions/?.lua` on `package.path` (so a bare checkout works with nothing installed),
-loads the extensions in its `local MODULES` list, and passes per-extension options
-through:
+`init.lua` at the root is the collection's own module. Installed, it loads whatever the
+installer linked into `~/.config/rex`: a module whose link is there loads, and one you
+removed does not — even though its source is still in the checkout. From a checkout that
+is not installed there is no link for `require` to follow, so load the file by path and
+ask for its own checkout in the same call:
+
+```lua
+dofile("/path/to/checkout/init.lua").setup{ checkout = true }   -- nothing linked
+```
+
+Either way it takes the same options, and `checkout` also accepts a directory, for a
+checkout that is not the one this file came from:
 
 ```lua
 require("rex-extensions").setup{
-  extensions = { "appearance", "rex-ladybird" },
+  extensions = { "appearance", "rex-ladybird" },        -- nil loads every installed one
   options = { ["rex-ladybird"] = { hide_status_line = false } },
 }
 ```
 
-A name or option that does not exist is refused where it is written, rather than failing
-later inside an extension.
+Naming an extension that is not linked is an error that says how to link it. Leaving the
+list out means "whatever is installed", which is why removing one takes effect on the next
+reload and why nothing has to record the set twice. A name or option that does not exist is
+refused where it is written, rather than failing later inside an extension.
 
 ## Adding an extension here
 
@@ -163,9 +198,14 @@ The runner checks the scope trap (`test/scope_check.py` rejects a name read abov
 `local` that declares it), the module list (`test/manifest_check.py`), the relative links
 between the READMEs (`test/links_check.py`), the collection module itself, then each
 extension's `test/run.sh`, shellcheck, the Python helpers, and the installer against a
-temporary account. `LUA_BIN` points it at a Lua 5.1 interpreter if `luajit`, `lua5.1` or
-`lua` is not on your `PATH`; it also looks in the nix store, because a skipped suite that
-reads as green is worse than a slow lookup.
+temporary account — including a fresh load of the installed config after every install and
+removal (`test/installed_loader.lua`), which is what catches an extension loading from the
+checkout after its link was removed. Installed whole, that load is compared against the
+checkout's own action set, measured the same way in its own interpreter
+(`test/installed_loader.lua --checkout-actions`), so an extension that adds an action does
+not need a test edited. `LUA_BIN` points it at a Lua 5.1 interpreter if `luajit`, `lua5.1`
+or `lua` is not on your `PATH`; it also looks in the nix store, because a skipped suite
+that reads as green is worse than a slow lookup.
 
 Almost all of that runs against `test/fake_rex.lua`, which has no sandbox and is not Rex.
 `test/live_check.sh` loads the collection in a real server and has `rex config check`

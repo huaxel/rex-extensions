@@ -73,13 +73,83 @@ rex do browser_open url=https://example.org --json
 rex do browser_open backend=ladybird url=https://example.org --json
 ```
 
-Both return `backend` and `block_id`. For terminal-browser, pass the returned
-`browser` and `tab` to `terminal-browser action --browser KEY --tab ID -- snapshot`.
-For Ladybird, use `ladyctl -b BLOCK_ID snapshot`. These are launch targets, not
-a promise that the page has finished loading. If terminal-browser starts but its
-tab is not identifiable within about three seconds, the action fails naming the
-new block and leaves that pane open; it never settles for another browser's tab.
-Existing `ladybird_open` still reuses a pane.
+Both return `backend` and `block_id`. For Ladybird, use
+`ladyctl -b BLOCK_ID snapshot`, and the address is delivered over the browser's
+own command channel, so the call is the navigation. Existing `ladybird_open`
+still reuses a pane.
+
+### Resolving a terminal-browser receipt
+
+For terminal-browser the call is a **launch**, not a launch plus a lookup. It
+returns as soon as the pane exists, and says so:
+
+```json
+{"opened":true,"ready":false,"reason":"discovery_pending","backend":"terminal-browser",
+ "session":"persistent","block_id":"block:2","url":"https://example.org",
+ "client":"/home/me/.local/bin/terminal-browser"}
+```
+
+`ready:false` means **not checked**, not "not ready": there is no `browser` and
+no `tab`, because neither was looked up. That is deliberate. A browser's startup
+is asynchronous, so a lookup on this path would either be unbounded or report a
+timeout for a pane that already exists — and a caller that retries an open gets
+a second pane. Nothing here lists, sleeps, retries, or falls back to the active
+browser or a URL match.
+
+Resolving is a read-only listing you run yourself, against the pane and client
+the receipt named. It is not a second Rex action, and it never opens a pane.
+Save the receipt, list with its `client`, and let
+[`select-browser-tab.jq`](select-browser-tab.jq) read the listing — the same
+file the live gate uses, so the two cannot drift. These are **Bash** commands,
+and every path in them, like every other path in this README, is relative to the
+repository root. The Nushell form of the same `env` prefix is `with-env`, below.
+
+```bash
+# On the Rex host. ANCHOR_BLOCK is the pane to open beside, which `-b` names
+# when the caller is not inside one. $block and $client are the receipt's own.
+rex do -b ANCHOR_BLOCK browser_open url=https://example.org --json >receipt.json
+block=$(jq -r .block_id receipt.json)
+client=$(jq -r .client receipt.json)
+env REX_BLOCK="$block" "$client" ls --all --json >listing.json
+jq -f extensions/rex-ladybird/select-browser-tab.jq --arg block "$block" listing.json
+```
+
+That prints one of:
+
+```json
+{"ok":true,"browser":"chromium-1","tab":1,"target":"5C3F…"}
+{"ok":false,"reason":"no_ready_tab"}
+```
+
+The reasons are `wrong_pane` (no browser reports that pane), `ambiguous_browser`
+(more than one does), `no_key`, `no_ready_tab` (the browser's one tab is still
+starting: no id or no `targetId` yet) and `ambiguous_tab` (more than one tab,
+ready or not). On a failure **list again** — never open again, and
+never feed a tab from somewhere else back in. Pass the `ok` result's `browser`
+and `tab` to `"$client" action --browser KEY --tab ID -- snapshot`; `target` is
+evidence that the tab is the one driving the page, and that command does not
+take it. For an ephemeral session leave `--arg block ""` empty, because its
+private client holds one browser and needs no pane to find it. A listing that
+fails or is empty is not evidence the page is gone: it is evidence only about the
+listing.
+
+For an ephemeral session the same three steps apply, with `session=ephemeral`
+in the open and an empty block:
+
+```bash
+rex do -b ANCHOR_BLOCK browser_open session=ephemeral url=https://example.org --json >receipt.json
+client=$(jq -r .client receipt.json)
+env REX_BLOCK= "$client" ls --all --json >listing.json
+jq -f extensions/rex-ladybird/select-browser-tab.jq --arg block "" listing.json
+```
+
+In **Nushell**, the environment prefix is `with-env`, and `jq` is the same
+program:
+
+```nu
+with-env { REX_BLOCK: $block } { ^$client ls --all --json } | save -f listing.json
+^jq -f extensions/rex-ladybird/select-browser-tab.jq --arg block $block listing.json
+```
 
 From SSH, pass `-b BLOCK_ID` to `rex do browser_open` to select the anchor.
 The caller does not need to be inside a Rex pane. On NixOS, first check
@@ -107,17 +177,91 @@ also loading `rex-ladybird`. The script invocation does not require that change.
 
 `rex do browser_open session=ephemeral url=https://example.org --json` uses a
 fresh terminal-browser process with an in-memory page partition and isolated
-runtime files on user tmpfs. For `action` commands use the **`client` path in
-the result**, with its `browser` and `tab`, not the normal launcher. Omit
-`session` for the usual persistent browser. Closing the pane ends its browsing
-session. Its detached agent helper expires after 30 seconds of inactivity;
-the next action reconnects if the pane is still open. Scratch files can remain in the user runtime directory until logout;
-this is not an anonymity or secure-erasure feature.
+runtime files on user tmpfs. For `action` commands use the **`client` path in the
+receipt** and the `browser` and `tab` a listing of that client resolved to, not
+the normal launcher; `target` is evidence that the tab drives the page, not an
+argument. Omit `session` for the usual persistent browser. Closing the
+pane ends its browsing session. Its detached agent helper expires after 30
+seconds of inactivity; the next action reconnects if the pane is still open.
+Scratch files can remain in the user runtime directory until logout; this is not
+an anonymity or secure-erasure feature.
 
 This adapter uses Xvfb with authentication and no TCP listener. It targets the
 verified Linux 0.15.9 browser bundle by digest: upstream exposes a memory
 partition internally but not on its CLI. A different bundle requires review;
 the adapter does not edit the installed browser or change keyring settings.
+
+### Verifying the adapter
+
+Three gates, cheapest first. Only the first runs with the ordinary suite; the
+other two are explicit, because they need a Linux host and things CI does not
+carry. Every command below is run from the repository root, and every path in it
+is relative to that root.
+
+| gate | command | needs |
+| --- | --- | --- |
+| syntax, lint, digest refusal | `bash test/run.sh` | Bash, Node, shellcheck |
+| the pinned Linux package | `bash test/ephemeral_contract.sh --nix-build` | Linux, Nix, jq, network |
+| the real lifecycle | `REX_BROWSER_CONFIG=… bash test/ephemeral_live.sh` | Linux, Rex, terminal-browser 0.15.9, Python 3, jq, iproute2 (`ss`), tmpfs `XDG_RUNTIME_DIR`; no `REX_BLOCK` |
+
+`test/run.sh` runs the first gate as `ephemeral adapter contract`. It parses
+`nix/ephemeral.sh` and `nix/ephemeral.cjs`, lints the shell fragment, and runs
+the Node entry against a synthetic bundle to prove it still refuses a digest it
+does not know: the check wants the unsupported-bundle message, not a missing
+module. It also fails, rather than skipping, when Node or shellcheck is absent,
+since a skipped digest gate looks exactly like a passing one.
+
+The build gate fetches nixpkgs revision
+`c555305170f8bdcc9d420912c04cdf3d6d61d08c` with NAR hash
+`sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=`, then builds
+`nix/browser.nix` with that store path named in the build itself, so no `NIX_PATH`
+or host channel can stand in for it. Verifying the hash is the point: a retagged
+tarball cannot pass for the input this was checked against. The gate does not
+start the built launcher, because the host that builds it has no browser; only
+the live gate starts Electron. CI runs it in its own `package` job on Ubuntu
+24.04, with the distribution's `nix-bin`, its daemon started through `systemctl`
+and `NIX_REMOTE=daemon`, and the sandbox left on. That job builds as the ordinary
+runner user and never grants itself privileges: it pings the daemon first and
+stops there if the daemon does not answer, so a socket the runner may not use is
+reported as that and not as a failed build. The job is untested: it has not run
+on a hosted runner yet, and a first failure there is as likely to be the job as
+the package.
+
+The live gate is the only check that starts Electron. It needs no `REX_BLOCK`, so
+it runs from a plain shell over SSH as readily as from inside a Rex pane. It opens
+one anchor pane on the connected server, two `session=ephemeral` targets on a
+loopback fixture (port 0 on `127.0.0.1`), and one plain `?control` GET from
+outside the browser. Each target is opened for its receipt and resolved by a
+listing of the client that receipt named, and the gate then checks the DOM, the
+address and the fixture's own log agree with the per-pane query. It proves
+same-origin `localStorage` stays separate, then confirms the second pane keeps
+its page and its value after the first closes.
+
+Opening is checked before any of that, with a launcher the run owns: a script
+whose `open` records itself and sleeps in the pane, and whose `ls` would stall
+rather than answer. The gate asserts the receipt comes back inside its budget
+(this is the one place the elapsed time is measured), that it names that client
+and one pane, that exactly that pane appeared, that no listing was invoked, and
+that the client was asked to open once. The counts are read after a bounded wait
+for the new pane's own marker, since the receipt returns before that pane's
+process runs. It then runs the listing shapes a client can answer with — wrong
+pane, empty, a tab with no target ID, an empty tab ID, an empty target ID, a
+ready tab beside a starting one, two browsers, two ready tabs, and eventually
+ready — through the same `select-browser-tab.jq` an operator uses, and asserts
+that resolving them opened no pane. Those cases need no browser, so they cost
+nothing on a host that has already done the rest.
+
+The helper socket is a path, not a search: terminal-browser names it after its
+own bundle directory and the browser key, so the second pane's socket is derived
+from the client the receipt returned and the tab the listing resolved. Watching
+that path passively through `ss`, the gate asserts it is listening, gone within
+55 seconds (the adapter sets a 30 second idle bound), and listening again on the
+same path after the next action, with the pane's stored value intact. An `ss`
+that fails is reported as a failed check, never read as the socket having
+expired. Every wait is bounded; the panes and the anchor are closed by the exact
+IDs the run was given, through a JSON listing read back after each close, and no
+session is killed and no runtime directory removed. A missing prerequisite, and
+an interrupted run, exit non-zero instead of reporting a skip or a green.
 
 ## Why
 

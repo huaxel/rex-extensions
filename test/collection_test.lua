@@ -29,7 +29,7 @@ end
 t.section("one line loads the whole collection")
 do
   local C = collection()
-  local result = C.setup{}
+  local result = C.setup{ checkout = true }
   t.check("no extension is skipped in a full checkout", #result.skipped == 0, table.concat(result.skipped, ", "))
   t.check("every extension reports as loaded", #result.loaded == 4, #result.loaded)
   local names = table.concat(action_names(), " ")
@@ -48,7 +48,7 @@ end
 t.section("a partial install loads only what it names")
 do
   local C = collection()
-  local result = C.setup{ extensions = { "appearance" } }
+  local result = C.setup{ checkout = true, extensions = { "appearance" } }
   t.check("one extension loaded", #result.loaded == 1 and result.loaded[1] == "appearance", result.loaded[1])
   t.check("and nothing else registered an action", table.concat(action_names(), " ") == "terminal_theme",
     table.concat(action_names(), " "))
@@ -57,7 +57,7 @@ end
 t.section("per-extension options reach that extension")
 do
   local C = collection()
-  C.setup{ options = { appearance = { theme = "tokyo-night" } } }
+  C.setup{ checkout = true, options = { appearance = { theme = "tokyo-night" } } }
   local module = C.loaded.appearance
   t.check("the option was applied", module.options.theme == "tokyo-night", module.options.theme)
 end
@@ -75,7 +75,7 @@ do
     err ~= nil and err:find("unknown rex-extensions option", 1, true) ~= nil, err)
 
   local third = collection()
-  err = t.error_of(third.setup, { options = { appearance = { background = "#000" } } })
+  err = t.error_of(third.setup, { checkout = true, options = { appearance = { background = "#000" } } })
   t.check("an option an extension does not have is refused by that extension",
     err ~= nil and err:find("unknown appearance option", 1, true) ~= nil, err)
 end
@@ -83,10 +83,28 @@ end
 t.section("setup twice does not register anything twice")
 do
   local C = collection()
-  C.setup{}
+  C.setup{ checkout = true }
   local first = table.concat(action_names(), " ")
-  C.setup{}
+  C.setup{ checkout = true }
   t.check("the action list is unchanged", table.concat(action_names(), " ") == first, table.concat(action_names(), " "))
+end
+
+t.section("package.path is put back whether the load works or fails")
+do
+  -- checkout roots are added for the length of the load. Left behind, they
+  -- would outlive the call and change every later require in this state.
+  local before = package.path
+
+  local working = collection()
+  working.setup{ checkout = true }
+  t.check("a load that works leaves package.path as it was", package.path == before, package.path)
+
+  local C = collection()
+  local err = t.error_of(C.setup,
+    { checkout = true, options = { appearance = { background = "#000" } } })
+  t.check("the extension's error still comes through",
+    err ~= nil and err:find("unknown appearance option", 1, true) ~= nil, err)
+  t.check("and a load that fails leaves package.path as it was", package.path == before, package.path)
 end
 
 
@@ -121,7 +139,7 @@ do
   local absent = "no-such-extension-anywhere"
   local dir = fixture('"' .. absent .. '"', {})
   local C = dofile(dir .. "/init.lua")
-  local result = C.setup{}
+  local result = C.setup{ checkout = true }
   t.check("an absent extension is skipped, not fatal", #result.skipped == 1 and result.skipped[1] == absent,
     table.concat(result.skipped, ", "))
   t.check("and it is not reported as loaded", #result.loaded == 0, #result.loaded)
@@ -130,7 +148,7 @@ do
     broken = 'local dep = require("missing-dependency")\nreturn { setup = function() end }\n',
   })
   local Broken = dofile(broken_dir .. "/init.lua")
-  local raised = t.error_of(Broken.setup, {})
+  local raised = t.error_of(Broken.setup, { checkout = true })
   t.check("an extension whose dependency is missing raises", raised ~= nil, raised)
   t.check("and the message names the missing dependency",
     raised ~= nil and raised:find("missing%-dependency") ~= nil, raised)

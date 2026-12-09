@@ -10,6 +10,8 @@
 # launcher's suite does. Nothing here changes the running configuration:
 # `config check` loads a file and reports what it found, and the script runs the
 # collection in `rex do`, where the actions it registers are the script's own.
+# The installed layout at the end is built in a temporary directory, so there is
+# no account to edit there either.
 #
 #   bash test/live_check.sh
 
@@ -33,7 +35,7 @@ echo "== the collection loads under the server's Lua"
 # shellcheck disable=SC1010  # "do" here is rex's subcommand, not a shell keyword
 if ! loaded=$(REX_EXT_ROOT="$root" rex do -e '
 local collection = dofile(os.getenv("REX_EXT_ROOT") .. "/init.lua")
-local result = collection.setup{}
+local result = collection.setup{ checkout = true }
 return { loaded = result.loaded, skipped = result.skipped }
 ' --json 2>&1); then
     echo "$loaded"
@@ -64,7 +66,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-live-check.XXXXXX") || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
 cat >"$tmp/init.lua" <<CONFIG
 local collection = dofile("$root/init.lua")
-collection.setup{}
+collection.setup{ checkout = true }
 rex.bind("ctrl+b>y", "terminal_theme")
 CONFIG
 if ! out=$(rex config check "$tmp/init.lua" 2>&1); then
@@ -84,5 +86,45 @@ if [ "${bindings:-0}" -ge 1 ] 2>/dev/null; then
 else
     echo "  FAIL it took the binding written beside it (${bindings:-none})"; echo "$out"; failed=1
 fi
+
+echo
+echo "== an installed layout loads only what is linked"
+# The installer's layout, built inside $tmp: the collection link, one link per
+# installed extension, and the config beside them, which is where Rex puts
+# package.path. An extension still in the checkout but not linked here is what
+# the account removed, and it must not register an action.
+inst="$tmp/installed"
+mkdir -p -- "$inst"
+ln -s -- "$root" "$inst/rex-extensions"
+ln -s -- "$root/extensions/appearance" "$inst/appearance"
+printf 'require("rex-extensions").setup{}\n' >"$inst/init.lua"
+
+expect_actions() {
+    local label=$1 wanted=$2 out actions
+    if ! out=$(rex config check "$inst/init.lua" 2>&1); then
+        echo "  FAIL $label"; echo "$out"; failed=1
+        return 0
+    fi
+    actions=$(printf '%s\n' "$out" | sed -n 's/^actions: //p')
+    if [ "${actions:-0}" = "$wanted" ]; then
+        echo "  ok   $label ($actions actions)"
+    else
+        echo "  FAIL $label (wanted $wanted, got ${actions:-none})"
+        failed=1
+    fi
+}
+
+expect_actions "appearance alone registers its one action" 1
+ln -s -- "$root/extensions/tui-launcher" "$inst/tui-launcher"
+expect_actions "adding the launcher makes two" 2
+rm -- "$inst/appearance"
+expect_actions "removing appearance takes its action away" 1
+for name in appearance resume-doctor rex-ladybird; do
+    ln -s -- "$root/extensions/$name" "$inst/$name"
+done
+# Not a count written here: $actions is what the same checkout measured in the
+# server a moment ago, so an extension that adds an action moves both sides of
+# this comparison instead of failing it.
+expect_actions "all four linked modules register what the checkout measured" "${actions:-0}"
 
 exit $failed

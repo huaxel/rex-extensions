@@ -562,6 +562,15 @@ function M.launch(ctx, url)
 end
 
 -- Always launch a separate pane: the returned identity must not follow focus.
+--
+-- Opening and resolving are two steps, because they fail differently. A split
+-- that succeeds leaves a pane running whatever the browser does next, so a
+-- bounded listing here would report a timeout for a pane that already exists --
+-- and a caller that retries an open gets a second pane. So this returns a
+-- receipt and nothing else: the pane, the client that owns it, the address, and
+-- ready=false for "not checked". Resolving it is a read-only listing the caller
+-- runs against the pane it was given (README, "Resolving a terminal-browser
+-- receipt"); it never opens another pane, and it is never retried by reopening.
 function M.browser_open(ctx, args)
   args = args or {}
   local backend = args.backend or "terminal-browser"
@@ -599,27 +608,12 @@ function M.browser_open(ctx, args)
   if not pane then raise("could not open terminal-browser: " .. tostring(err)) end
   local id = pane.block_id or (pane.block_ids and pane.block_ids[1]) or pane.id
   if not id then raise("the new pane has no block") end
-  -- Startup is asynchronous. Never substitute the active browser or a URL match.
-  for attempt = 1, 16 do
-    -- A remote `rex do -b` can have no REX_BLOCK in its own environment.
-    -- Without it the CLI lists browsers but cannot map them to Rex panes.
-    local listing, why = run({ "env", "REX_BLOCK=" .. id, cli, "ls", "--all", "--json" })
-    if not listing then raise("cannot discover terminal-browser in " .. id .. ": " .. tostring(why)) end
-    local rows = rex.json.decode(listing)
-    for _, browser in ipairs(rows.browsers or {}) do
-      local matches = (ephemeral and #rows.browsers == 1) or
-        (not ephemeral and browser.pane and browser.pane.pane == id)
-      if matches and browser.key and #browser.tabs == 1 then
-        local tab = browser.tabs[1]
-        if tab.id and tab.targetId then
-          return { opened = true, backend = backend, block_id = id, browser = browser.key, tab = tab.id, url = url,
-            session = session, client = ephemeral and cli or nil }
-        end
-      end
-    end
-    if attempt < 16 then rex.exec({ "sleep", "0.2" }) end
-  end
-  raise("no unambiguous terminal-browser tab found in " .. id .. "; check terminal-browser ls --all --json")
+  -- No listing, no sleep, no second pane: the caller resolves this receipt, and
+  -- whatever it reports is about the pane named here or about nothing.
+  return {
+    opened = true, ready = false, reason = "discovery_pending", backend = backend,
+    block_id = id, session = session, url = url, client = cli,
+  }
 end
 
 function M.url(ctx)

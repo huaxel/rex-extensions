@@ -340,43 +340,152 @@ do
     err ~= nil and err:find("no element e1", 1, true) ~= nil, tostring(err))
 end
 
-t.section("browser_open returns the new pane's exact tab, never the active neighbor")
+-- Every argv the module handed to rex.exec, joined by space, so a test can say
+-- what the open path did *not* run.
+local function exec_log()
+  local out = {}
+  for _, call in ipairs(fake:calls_of("exec")) do out[#out + 1] = table.concat(call.argv, " ") end
+  return out
+end
+
+local function ran_discovery()
+  local found = {}
+  for _, joined in ipairs(exec_log()) do
+    if joined:find(" ls ", 1, true) or joined:find("--all", 1, true)
+      or joined:find("sleep", 1, true) or joined:sub(1, 4) == "env " then
+      found[#found + 1] = joined
+    end
+  end
+  return found
+end
+
+t.section("browser_open hands back a receipt, and resolves nothing itself")
 do
   local M = fresh()
   local ctx = { block_id = "block:1" }
+
   fake.pick_answers = { { reason = "cancelled" } }
   local cancelled = M.browser_open(ctx, {})
-  t.check("cancel before opening", not cancelled.opened and cancelled.reason == "cancelled")
-  fake:on_exec("/bin/sh -c command -v terminal-browser", { ok = true, stdout = "/bin/terminal-browser" })
-  fake:on_exec("env REX_BLOCK=block:2 /bin/terminal-browser ls --all --json", { ok = true, stdout = "listing" })
-  local function browser(block, key)
-    return { pane = { pane = block }, key = key, tabs = { { id = 1, targetId = "target" } } }
-  end
-  local other = browser("block:1", "neighbor")
-  local new = browser("block:2", "new")
-  local attempts = 0
-  rex.json = { decode = function()
-    attempts = attempts + 1
-    return { browsers = attempts == 1 and { other } or { other, new } }
-  end }
-  local result = M.browser_open(ctx, { url = "https://example.org" })
-  t.check("wait for exact pane", attempts == 2 and result.browser == "new" and result.tab == 1
-    and result.block_id == "block:2" and result.backend == "terminal-browser")
-  t.check("ephemeral mode never falls back to persistent", t.error_of(M.browser_open, ctx,
-    { session = "ephemeral", url = "https://example.org" }) ~= nil)
+  t.check("cancelling opens nothing", cancelled.opened == false and cancelled.reason == "cancelled",
+    tostring(cancelled.reason))
+  t.check("and splits nothing", #fake:calls_of("split") == 0, #fake:calls_of("split"))
+
+  fake:on_exec("/bin/sh -c command -v terminal-browser", { ok = true, stdout = "/opt/tb/bin/terminal-browser\n" })
+  local result = M.browser_open(ctx, { url = "https://example.org/a?b=1" })
+
+  local split = fake:last_call("split")
+  local command = split and split.spec.layout.options.command or {}
+  t.check("the split is anchored on the caller", split ~= nil and split.spec.anchor_id == "block:1",
+    split and split.spec.anchor_id)
+  -- One address, its own namespace: a launch that merges would drive a page this
+  -- receipt does not own.
+  t.check("and runs the client on the address alone",
+    table.concat(command, " ") == "/opt/tb/bin/terminal-browser open --no-merge https://example.org/a?b=1",
+    table.concat(command, " "))
+
+  t.check("the receipt names the pane the split returned", result.block_id == "block:2", tostring(result.block_id))
+  t.check("with its backend and session",
+    result.backend == "terminal-browser" and result.session == "persistent",
+    tostring(result.backend) .. "/" .. tostring(result.session))
+  t.check("and the address it was given", result.url == "https://example.org/a?b=1", tostring(result.url))
+  t.check("the client that owns the pane travels with it", result.client == "/opt/tb/bin/terminal-browser",
+    tostring(result.client))
+  t.check("nothing is claimed ready",
+    result.ready == false and result.reason == "discovery_pending",
+    tostring(result.ready) .. "/" .. tostring(result.reason))
+  t.check("and no browser or tab is invented",
+    result.browser == nil and result.tab == nil, tostring(result.browser) .. "/" .. tostring(result.tab))
+
+  -- The reason this contract exists: a listing here would have to be bounded, and
+  -- a timeout would describe a pane that already exists.
+  local discovery = ran_discovery()
+  t.check("the open path runs no listing and waits on nothing", #discovery == 0, table.concat(discovery, " | "))
+end
+
+t.section("an ephemeral receipt names its private client")
+do
+  local M = fresh({ ephemeral_factory = "/bin/factory" })
+  local ctx = { block_id = "block:1" }
+  fake:on_exec("/bin/factory", { ok = true, stdout = "/run/e.ABC123/client\n" })
+  local result = M.browser_open(ctx, { session = "ephemeral", url = "https://example.org/b" })
+
+  t.check("the client is the one the factory printed", result.client == "/run/e.ABC123/client",
+    tostring(result.client))
+  t.check("the receipt says ephemeral", result.session == "ephemeral" and result.block_id == "block:2",
+    tostring(result.session) .. "/" .. tostring(result.block_id))
+  t.check("the pane runs that same client",
+    table.concat(fake:last_call("split").spec.layout.options.command, " ")
+      == "/run/e.ABC123/client open --no-merge https://example.org/b",
+    table.concat(fake:last_call("split").spec.layout.options.command, " "))
+  t.check("and it is no readier than a persistent one",
+    result.ready == false and result.browser == nil and result.tab == nil,
+    tostring(result.ready) .. "/" .. tostring(result.browser) .. "/" .. tostring(result.tab))
+  local discovery = ran_discovery()
+  t.check("one private client is not listed on open either", #discovery == 0, table.concat(discovery, " | "))
+end
+
+t.section("a launch that cannot be made is refused before a pane exists")
+do
+  local M = fresh()
+  local ctx = { block_id = "block:1" }
+
+  local err = t.error_of(M.browser_open, ctx, { url = "https://example.org/" })
+  t.check("with no client on PATH the error names terminal-browser",
+    err ~= nil and err:find("terminal%-browser is not on PATH") ~= nil, tostring(err))
+
+  err = t.error_of(M.browser_open, ctx, { backend = "lynx", url = "https://example.org/" })
+  t.check("an unknown backend is refused",
+    err ~= nil and err:find("unknown browser backend", 1, true) ~= nil, tostring(err))
+  err = t.error_of(M.browser_open, ctx, { backend = "ladybird", session = "ephemeral", url = "https://example.org/" })
+  t.check("Ladybird has no ephemeral session",
+    err ~= nil and err:find("ephemeral sessions need", 1, true) ~= nil, tostring(err))
+  err = t.error_of(M.browser_open, ctx, { session = "shared", url = "https://example.org/" })
+  t.check("an unknown session is refused",
+    err ~= nil and err:find("unknown browser session", 1, true) ~= nil, tostring(err))
+  err = t.error_of(M.browser_open, ctx, { url = "-rf" })
+  t.check("an address that is really a flag is refused",
+    err ~= nil and err:find("invalid browser address", 1, true) ~= nil, tostring(err))
+  err = t.error_of(M.browser_open, {}, { url = "https://example.org/" })
+  t.check("with no anchor there is nowhere to open beside",
+    err ~= nil and err:find("anchor block", 1, true) ~= nil, tostring(err))
+
   M.options.ephemeral_factory = "/bin/factory"
-  fake:on_exec("/bin/factory", { ok = true, stdout = "/run/test/client\n" })
-  fake:on_exec("env REX_BLOCK=block:2 /run/test/client ls --all --json", { ok = true, stdout = "private" })
-  local normal_decode = rex.json.decode
-  rex.json.decode = function(s)
-    if s == "private" then return { browsers = { { key = "isolated", tabs = new.tabs } } } end
-    return normal_decode(s)
-  end
-  local ep = M.browser_open(ctx, { session = "ephemeral", url = "https://example.org" })
-  t.check("isolated action returns its own client", ep.client == "/run/test/client" and ep.browser == "isolated")
-  new.tabs[2] = new.tabs[1]
-  local err = t.error_of(M.browser_open, ctx, { url = "https://example.org" })
-  t.check("multiple tabs fail closed", err and err:find("no unambiguous", 1, true))
+  fake:on_exec("/bin/factory", { ok = false, stderr = "no tmpfs runtime directory" })
+  err = t.error_of(M.browser_open, ctx, { session = "ephemeral", url = "https://example.org/" })
+  t.check("a factory that fails is reported with its reason",
+    err ~= nil and err:find("no tmpfs runtime directory", 1, true) ~= nil, tostring(err))
+  fake:on_exec("/bin/factory", { ok = true, stdout = "/run/e.ABC123/other\n" })
+  err = t.error_of(M.browser_open, ctx, { session = "ephemeral", url = "https://example.org/" })
+  t.check("and a client that is not a private client is refused",
+    err ~= nil and err:find("invalid ephemeral client path", 1, true) ~= nil, tostring(err))
+
+  fake:on_exec("/bin/sh -c command -v terminal-browser", { ok = true, stdout = "/opt/tb/bin/terminal-browser\n" })
+  fake.split_result = nil
+  err = t.error_of(M.browser_open, ctx, { url = "https://example.org/" })
+  t.check("a split that fails is raised, not reported opened",
+    err ~= nil and err:find("could not open terminal%-browser") ~= nil, tostring(err))
+  fake.split_result = {}
+  err = t.error_of(M.browser_open, ctx, { url = "https://example.org/" })
+  t.check("a split that names no pane is raised too",
+    err ~= nil and err:find("the new pane has no block", 1, true) ~= nil, tostring(err))
+
+  t.check("none of those tried to resolve a pane that was never opened",
+    #ran_discovery() == 0, table.concat(ran_discovery(), " | "))
+end
+
+t.section("the Ladybird backend keeps its own contract")
+do
+  local M = fresh()
+  local result = M.browser_open({ block_id = "block:1" }, { backend = "ladybird", url = "https://example.org/l" })
+  t.check("it opens a pane and says so", result.opened == true and result.block_id == "block:2", tostring(result.block_id))
+  t.check("with its devtools port, not a discovery pending",
+    result.port == 9317 and result.ready == nil and result.reason == nil,
+    tostring(result.port) .. "/" .. tostring(result.ready))
+  local command = fake:last_call("split").spec.layout.options.command
+  t.check("and starts its own pane on the address",
+    command[#command] == "https://example.org/l" and command[2] == "--headless=terminal",
+    table.concat(command, " "))
+  t.check("no listing is run for it either", #ran_discovery() == 0, table.concat(ran_discovery(), " | "))
 end
 
 t.section("every action is registered and callable")
