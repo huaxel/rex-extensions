@@ -152,10 +152,15 @@ function Fake:api()
         os.execute("mkdir -p " .. shell_quote(argv[#argv]))
         return { ok = true, stdout = "" }
       end
+      -- nc is found on PATH, and answers as both real netcats do: open is exit 0,
+      -- refused is exit 1 with nothing on stderr.
+      if joined == "/bin/sh -c command -v nc" then
+        return { ok = true, code = 0, stdout = "/usr/bin/nc\n" }
+      end
       if argv[1] == "/usr/bin/nc" then
         local port = tonumber(argv[#argv])
-        if fake.busy_ports[port] then return { ok = true } end
-        return { ok = false, stderr = "connect failed" }
+        if fake.busy_ports[port] then return { ok = true, code = 0, stderr = "" } end
+        return { ok = false, code = 1, stderr = "" }
       end
       return { ok = false, stderr = "not found" }
     end,

@@ -332,6 +332,9 @@ not created in headless mode (it makes an empty directory and no database).
 macOS is where this was built and measured. Linux should work and has not been run:
 the module reads XDG directories, finds `wl-copy`, `xclip` or `xsel` for the clipboard,
 and looks for Chrome, Chromium, Brave and Edge histories under `~/.config`.
+A new tab picks its DevTools port with `nc -z -w 1` from `PATH`, which the macOS and
+OpenBSD netcats both accept. Only a refused connection counts as free; a missing `nc`
+or one that errors stops the open before a pane exists, instead of guessing a port.
 `bin/ladybird-import-chrome-cookies` decrypts with the macOS Keychain, so importing
 cookies is macOS-only. Windows is untested.
 

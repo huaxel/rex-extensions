@@ -175,6 +175,56 @@ do
   t.check("a port something is listening on is not reused", result.port == 9319, result.port)
   local lines = t.read_file(tabs_file())
   t.check("the registry keeps the earlier tab", lines:find("block:2\t9317", 1, true) ~= nil, lines)
+  local probe = fake:calls_of("exec")
+  local seen
+  for _, call in ipairs(probe) do
+    if call.argv[1] == "/usr/bin/nc" then seen = table.concat(call.argv, " ") break end
+  end
+  t.check("the probe uses the nc on PATH with the timeout both netcats take",
+    seen == "/usr/bin/nc -z -w 1 127.0.0.1 9318", seen)
+end
+
+-- A probe that did not work is not a free port. The old probe read every failure
+-- as free, so on a host whose nc rejects macOS's -G every port looked unused.
+local function no_pane_opened(before)
+  return #fake:calls_of("split") == before
+end
+
+t.section("a probe that fails is a refusal, not a free port")
+do
+  local M = fresh()
+  fake:on_exec("/usr/bin/nc", { ok = false, code = 1, stderr = "nc: invalid option -- 'w'\nusage: nc ...\n" })
+  local splits = #fake:calls_of("split")
+  local ok, err = pcall(M.tab_new, { block_id = "block:1" }, "https://example.com/")
+  t.check("it raises", not ok, err)
+  t.check("naming the port and what nc said",
+    tostring(err):find("cannot check devtools port 9317 with /usr/bin/nc: nc: invalid option", 1, true) ~= nil, err)
+  t.check("before any pane is opened", no_pane_opened(splits), #fake:calls_of("split"))
+  t.check("and records no tab", t.read_file(tabs_file()) == nil, t.read_file(tabs_file()))
+end
+
+t.section("an nc that cannot run is a refusal too")
+do
+  local M = fresh()
+  fake:on_exec("/usr/bin/nc", function() return nil end)
+  local ok, err = pcall(M.tab_new, { block_id = "block:1" }, "https://example.com/")
+  t.check("it raises, naming the probe", not ok and tostring(err):find("/usr/bin/nc did not run", 1, true) ~= nil, err)
+
+  M = fresh()
+  fake:on_exec("/usr/bin/nc", { ok = false, code = 2, stderr = "" })
+  ok, err = pcall(M.tab_new, { block_id = "block:1" }, "https://example.com/")
+  t.check("a silent exit other than 1 is not read as refused",
+    not ok and tostring(err):find("exit 2", 1, true) ~= nil, err)
+end
+
+t.section("no nc on PATH is named, not guessed around")
+do
+  local M = fresh()
+  fake:on_exec("/bin/sh -c command -v nc", { ok = false, code = 1, stdout = "" })
+  local splits = #fake:calls_of("split")
+  local ok, err = pcall(M.tab_new, { block_id = "block:1" }, "https://example.com/")
+  t.check("it raises that nc is missing", not ok and tostring(err):find("nc is not on PATH", 1, true) ~= nil, err)
+  t.check("before any pane is opened", no_pane_opened(splits), #fake:calls_of("split"))
 end
 
 t.section("switching and closing tabs")

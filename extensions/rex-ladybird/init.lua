@@ -367,9 +367,20 @@ function write_tabs(tabs)
   file:close()
 end
 
-local function port_is_busy(port)
-  local result = rex.exec({ "/usr/bin/nc", "-z", "-G", "1", "127.0.0.1", tostring(port) })
-  return result ~= nil and result.ok
+-- Whether something already listens on a loopback port. Only a refused
+-- connection means free: `nc -z` exits 1 and says nothing. Anything else -- no
+-- nc, an option this nc does not take (macOS's `-G` is unknown to OpenBSD's),
+-- an error message -- is a probe that did not work, and reading it as free hands
+-- a new tab a DevTools port another browser already holds. `-w` is the one
+-- timeout both the BSD and OpenBSD netcats accept.
+local function port_is_busy(nc, port)
+  local result = rex.exec({ nc, "-z", "-w", "1", "127.0.0.1", tostring(port) })
+  if result == nil then raise("cannot check devtools port " .. port .. ": " .. nc .. " did not run") end
+  if result.ok then return true end
+  local why = (result.stderr or ""):gsub("%s+$", "")
+  if result.code == 1 and why == "" then return false end
+  raise("cannot check devtools port " .. port .. " with " .. nc .. ": " ..
+    (why ~= "" and why or ("exit " .. tostring(result.code))))
 end
 
 local function next_free_port()
@@ -377,8 +388,10 @@ local function next_free_port()
   for _, tab in ipairs(live_tabs(read_tabs())) do
     taken[tab.port] = true
   end
+  local nc = on_path("nc")
+  if not nc then raise("cannot check devtools ports for a new tab: nc is not on PATH") end
   for port = M.options.devtools_port, M.options.devtools_port + 49 do
-    if not taken[port] and not port_is_busy(port) then return port end
+    if not taken[port] and not port_is_busy(nc, port) then return port end
   end
   raise("no free devtools port for a new tab")
 end
