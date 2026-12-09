@@ -141,7 +141,9 @@ if [ "$failed" = 0 ] && out=$(nix-build --no-out-link \
   pass "nix-build --no-out-link from $nixpkgs"
 else
   fail "the package did not build from the verified input"
-  sed -n '1,20p' "$tmp/build" 2>/dev/null
+  # Nix lists what it will fetch first and says what went wrong last; the head of
+  # this log is a download list, so show the end (a hosted run once hid its error).
+  tail -n 40 "$tmp/build" 2>/dev/null
 fi
 
 if [ -n "${out:-}" ]; then

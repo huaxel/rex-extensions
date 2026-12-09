@@ -27,9 +27,9 @@ in runCommand "rex-browser" {} ''
   ln -s ${launcher} "$out/bin/rex-terminal-browser"
   cp ${../extensions/rex-ladybird/bin/ladyctl} "$out/share/rex/rex-ladybird/bin/ladyctl"
   substitute ${../extensions/rex-ladybird/init.lua} "$out/share/rex/rex-ladybird/init.lua" \
-    --replace-fail '"/bin/test"' '"${coreutils}/bin/test"' \
-    --replace-fail '"/bin/mkdir"' '"${coreutils}/bin/mkdir"' \
-    --replace-fail '"/usr/bin/sqlite3"' '"${lib.getBin sqlite}/bin/sqlite3"'
+    --replace-fail '{ "test", ' '{ "${coreutils}/bin/test", ' \
+    --replace-fail '{ "mkdir", ' '{ "${coreutils}/bin/mkdir", ' \
+    --replace-fail 'run({ "sqlite3", ' 'run({ "${lib.getBin sqlite}/bin/sqlite3", '
   cat > "$out/share/rex/browser.lua" <<LUA
   dofile("$out/share/rex/rex-ladybird/init.lua").setup{ terminal_browser = "$out/bin/rex-terminal-browser", ephemeral_factory = "${ephemeral}" }
 LUA
