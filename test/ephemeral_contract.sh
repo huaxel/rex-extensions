@@ -5,8 +5,9 @@
 # fragment spliced into the packaged launcher, and a Node entry that patches the
 # audited browser bundle in memory. Neither can start here, but the mistakes
 # that cost an afternoon on that host are the cheap ones -- a syntax error, a
-# lint finding, a Node entry that no longer parses, and a digest gate that
-# stopped refusing a bundle it does not know. This script covers those.
+# lint finding, a Node entry that no longer parses, a digest gate that stopped
+# refusing a bundle it does not know, and a substitution that no longer matches
+# the file it rewrites. This script covers those.
 #
 #   bash test/ephemeral_contract.sh
 #   bash test/ephemeral_contract.sh --nix-build   # plus the pinned Linux build
@@ -41,14 +42,15 @@ case ${1:-} in
   *) echo "usage: bash test/ephemeral_contract.sh [--nix-build]" >&2; exit 2 ;;
 esac
 
-# Node and shellcheck are requirements, not conveniences: with either missing
-# this gate would report success for checks it never ran. CI installs both on
-# every runner, so a local failure here means "install it", not "skip".
-for tool in node shellcheck; do
+# Node, shellcheck and python3 are requirements, not conveniences: with any of
+# them missing this gate would report success for checks it never ran. CI
+# installs all three on every runner, so a local failure here means install it,
+# not skip.
+for tool in node shellcheck python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "!! $tool is not on PATH, so part of this contract cannot be checked" >&2
-    echo "   install $tool and run this again; CI installs node and shellcheck on" >&2
-    echo "   both runners, and this check does not skip to green without them" >&2
+    echo "   install $tool and run this again; CI installs node, shellcheck and" >&2
+    echo "   python3 on both runners, and this check does not skip to green without them" >&2
     exit 1
   fi
 done
@@ -96,6 +98,22 @@ if grep -qE '^[[:space:]]*export AGENT_BROWSER_IDLE_TIMEOUT_MS=[0-9]+' nix/ephem
   pass "ephemeral.sh exports a numeric AGENT_BROWSER_IDLE_TIMEOUT_MS"
 else
   fail "ephemeral.sh no longer exports AGENT_BROWSER_IDLE_TIMEOUT_MS, which test/ephemeral_live.sh waits on"
+fi
+
+echo
+echo "== the packaged copy substitutes text the source still has"
+# nix/browser.nix copies rex-ladybird/init.lua and rewrites bare tool names into
+# store paths with `substitute --replace-fail`, which stops the build when a
+# source string has moved. That stop only happens on a Linux host with the
+# pinned input, so here the same drift is silence: the portable-tool rename in
+# f8e9166 passed this gate and broke the hosted build. The check reads its
+# operands from the recipe and pins the source that recipe names, so a moved
+# anchor and a recipe pointed at some other file both fail here. What the
+# package actually contains stays the pinned build's business.
+if python3 test/nix_substitutions_check.py nix/browser.nix extensions/rex-ladybird/init.lua; then
+  pass "nix/browser.nix substitutes text rex-ladybird/init.lua still has"
+else
+  fail "nix/browser.nix substitutes text rex-ladybird/init.lua no longer has"
 fi
 
 [ "$want_nix_build" = 1 ] || { echo; echo "== the pinned Linux build: skipped (pass --nix-build)"; exit $failed; }

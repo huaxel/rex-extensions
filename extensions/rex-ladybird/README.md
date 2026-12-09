@@ -220,12 +220,16 @@ tarball cannot pass for the input this was checked against. The gate does not
 start the built launcher, because the host that builds it has no browser; only
 the live gate starts Electron. CI runs it in its own `package` job on Ubuntu
 24.04, with the distribution's `nix-bin`, its daemon started through `systemctl`
-and `NIX_REMOTE=daemon`, and the sandbox left on. That job builds as the ordinary
-runner user and never grants itself privileges: it pings the daemon first and
-stops there if the daemon does not answer, so a socket the runner may not use is
-reported as that and not as a failed build. The job is untested: it has not run
-on a hosted runner yet, and a first failure there is as likely to be the job as
-the package.
+and `NIX_REMOTE=daemon`, and the sandbox left on. Debian's `nix-bin` serves the
+daemon socket to the `nix-users` group only, so the install step adds the runner
+to that group with `sudo usermod`, and the steps after it enter the group with
+`sg`, since a running job keeps the groups it started with. Nothing after the
+install runs as root: a separate probe pings the daemon as the runner user and
+stops there if it does not answer, so a socket the runner may not reach is
+reported as that and not as a failed build. The [hosted package
+run](https://github.com/huaxel/rex-extensions/actions/runs/48265742771) passed
+the probe and the build. It builds the package and starts no browser; the live
+gate below is the one that runs Electron.
 
 The live gate is the only check that starts Electron. It needs no `REX_BLOCK`, so
 it runs from a plain shell over SSH as readily as from inside a Rex pane. It opens
@@ -329,9 +333,16 @@ not created in headless mode (it makes an empty directory and no database).
 
 ## Platform
 
-macOS is where this was built and measured. Linux should work and has not been run:
-the module reads XDG directories, finds `wl-copy`, `xclip` or `xsel` for the clipboard,
-and looks for Chrome, Chromium, Brave and Edge histories under `~/.config`.
+macOS is where the Ladybird half was built and measured: the pickers, the pane registry
+and the fallback from DevTools to the status line, against a real Rex server. Linux has
+evidence for two narrower tiers, and neither of them is a Ladybird pane: CI runs this
+extension's `test/run.sh` on Linux and macOS against the collection's fake Rex, and the
+terminal-browser ephemeral flow has been run on NixOS, where its live gate started
+Electron and isolated one tab from another. Its pinned package is built on Linux, but
+on Ubuntu in CI, and that job never starts the browser. Stock Ladybird on Linux is
+unmeasured: the module reads XDG directories, finds `wl-copy`, `xclip` or `xsel` for the
+clipboard, and looks for Chrome, Chromium, Brave and Edge histories under `~/.config`,
+but nobody has driven a Ladybird pane there and reported it.
 A new tab picks its DevTools port with `nc -z -w 1` from `PATH`, which the macOS and
 OpenBSD netcats both accept. Only a refused connection counts as free; a missing `nc`
 or one that errors stops the open before a pane exists, instead of guessing a port.

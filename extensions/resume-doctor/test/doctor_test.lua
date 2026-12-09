@@ -128,6 +128,75 @@ do
   t.check("one fix", #report.fixes == 1, #report.fixes)
 end
 
+t.section("two commands that need one rule name are both refused a line")
+do
+  -- A generated rule is named for the program, so two commands from the same
+  -- program with different words ask for two different lines under one name.
+  -- Only the last rex.set of a name stays, so neither line is safe to paste.
+  local function setup(order)
+    local M = fresh()
+    local s = fake:add_session()
+    local commands = {
+      a = { "pi", "--agent-dir", "/home/u/a", "--session", UUID },
+      b = { "pi", "--agent-dir", "/home/u/b", "--session", UUID },
+    }
+    for _, id in ipairs(order) do
+      pane(s, "block:" .. id, "pi", { chosen = true, untrusted_reason = "no_rule", program = "pi",
+        command = commands[id] })
+    end
+    -- A third program with its own name is not part of the clash.
+    pane(s, "block:claude", "claude", { chosen = true, untrusted_reason = "no_rule", program = "claude",
+      command = { "claude", "--resume", UUID } })
+    return M.report({}, "all")
+  end
+
+  for _, order in ipairs({ { "a", "b" }, { "b", "a" } }) do
+    local label = table.concat(order, ",")
+    local report = setup(order)
+    local a, b = by_id(report, "block:a"), by_id(report, "block:b")
+    t.check("both are still blocked (" .. label .. ")",
+      a.status == "blocked" and b.status == "blocked", a.status .. "/" .. b.status)
+    t.check("the reason is still Rex's word (" .. label .. ")",
+      a.reason == "no_rule" and b.reason == "no_rule", tostring(a.reason))
+    t.check("neither offers a line to paste (" .. label .. ")",
+      a.fix == nil and b.fix == nil, tostring(a.fix))
+    t.check("each names the rule that clashes (" .. label .. ")",
+      a.advice and a.advice:find("pi_local", 1, true) and b.advice and b.advice:find("pi_local", 1, true),
+      tostring(a.advice))
+    t.check("the advice is not itself a rule to paste (" .. label .. ")",
+      a.advice and not a.advice:find("rex.set(", 1, true), tostring(a.advice))
+    t.check("the independent program keeps its line (" .. label .. ")",
+      by_id(report, "block:claude").fix ~= nil, tostring(by_id(report, "block:claude").fix))
+    t.check("only that one line is left (" .. label .. ")",
+      #report.fixes == 1 and report.fixes[1]:find("claude_local", 1, true), #report.fixes)
+    t.check("counts still add up (" .. label .. ")",
+      report.counts.blocked == 3 and report.counts.resumes == nil, report.counts.blocked)
+  end
+end
+
+t.section("two basenames that normalize to one rule name clash as well")
+do
+  local M = fresh()
+  local s = fake:add_session()
+  t.check("different basenames, one rule name",
+    M.rule_name("my.tool") == "my_tool_local" and M.rule_name("my_tool") == "my_tool_local",
+    M.rule_name("my.tool") .. "/" .. M.rule_name("my_tool"))
+  pane(s, "block:dot", "my.tool", { chosen = true, untrusted_reason = "no_rule", program = "my.tool",
+    command = { "my.tool", "--one" } })
+  pane(s, "block:plain", "my_tool", { chosen = true, untrusted_reason = "no_rule", program = "my_tool",
+    command = { "my_tool", "--two" } })
+  local report = M.report({}, "all")
+  t.check("both are blocked", by_id(report, "block:dot").status == "blocked"
+    and by_id(report, "block:plain").status == "blocked")
+  t.check("neither offers a line", by_id(report, "block:dot").fix == nil
+    and by_id(report, "block:plain").fix == nil)
+  t.check("both name the normalized rule",
+    by_id(report, "block:dot").advice and by_id(report, "block:dot").advice:find("my_tool_local", 1, true)
+      and by_id(report, "block:plain").advice and by_id(report, "block:plain").advice:find("my_tool_local", 1, true),
+    tostring(by_id(report, "block:dot").advice))
+  t.check("no fix survives the clash", #report.fixes == 0, #report.fixes)
+end
+
 t.section("reasons that need a person get advice, not a line")
 do
   local M = fresh()
@@ -172,6 +241,27 @@ do
     for _, c in ipairs(fake:calls_of("block")) do if c.method == "write" then w[#w + 1] = c end end
     return w
   end)() == 0)
+end
+
+t.section("a clashing pane is picked and gets advice, not a rule")
+do
+  local M = fresh()
+  local s = fake:add_session()
+  pane(s, "block:a", "pi", { chosen = true, untrusted_reason = "no_rule", program = "pi",
+    command = { "pi", "--agent-dir", "/home/u/a", "--session", UUID } })
+  pane(s, "block:b", "pi", { chosen = true, untrusted_reason = "no_rule", program = "pi",
+    command = { "pi", "--agent-dir", "/home/u/b", "--session", UUID } })
+  fake.pick_answers = { { value = "block:a" } }
+  local report = M.run({}, {})
+  local input = fake:last_call("input")
+  t.check("an input still opens", input ~= nil)
+  t.check("it holds the advice, not the cleared line",
+    input and input.spec.value == by_id(report, "block:a").advice
+      and by_id(report, "block:a").fix == nil, input and input.spec.value)
+  t.check("it is titled as a reason, not a line to add",
+    input and input.spec.title == "Why it will not resume", input and input.spec.title)
+  t.check("nothing pasteable is in it", input and not input.spec.value:find("rex.set(", 1, true),
+    input and input.spec.value)
 end
 
 t.section("quiet=true is the report alone, for rex do --json")

@@ -191,8 +191,10 @@ extensions/<name>/
   call, and `test/helper.lua` gives a test `section`, `check`, `error_of` and a fresh copy
   of the module. Neither needs a server, a browser or a terminal. See
   `extensions/appearance/test/theme_test.lua` for the smallest example.
-- **Say what you cannot check.** The launcher's suite needs a running Rex and skips
-  loudly when there is none; CI has no Rex, so that skip is the honest state.
+- **Say what you cannot check.** Only the launcher's live fixture needs a running Rex,
+  and it skips loudly when there is none; CI has no Rex, so that skip is the honest
+  state. What can be checked anywhere — the ranking over query rows — is a separate
+  suite that never skips.
 
 ## Tests
 
@@ -226,13 +228,25 @@ bash test/run.sh            # the same script CI runs
 ```
 
 CI runs `test/run.sh` on Linux and macOS. A suite that cannot run there skips rather than
-pretends: the launcher's needs a live server, and says so.
+pretends: only the launcher's live fixture needs a real server, and it says so. The rest of
+that extension's suite answers the history queries itself, so the ranking is checked on
+every run.
 
 ## Platform
 
-macOS is where these were built and measured. Linux is expected to work and has been run
-in CI, not by hand: the modules read XDG directories and find `wl-copy`, `xclip` or
-`xsel`. `bin/ladybird-import-chrome-cookies` decrypts with the macOS Keychain, so cookie
+macOS is where these were built and measured by hand, against a real Rex server. Linux
+has three narrower kinds of evidence, and none of them is that end-to-end result:
+
+- CI runs `test/run.sh` on Linux and macOS. That checks the collection against the fake
+  Rex; the live check skips loudly there, since no server answers.
+- One Ubuntu 24.04 job builds rex-ladybird's pinned terminal-browser package. It probes
+  the Nix daemon and then builds; it never starts the browser.
+- On NixOS the terminal-browser ephemeral live gate has been run: it starts Electron,
+  isolates one tab from another, and leaves an agent a usable client.
+
+What remains unmeasured is stock Ladybird on Linux. The modules read XDG directories and
+find `wl-copy`, `xclip` or `xsel`, but no Ladybird pane has been driven there by hand.
+`bin/ladybird-import-chrome-cookies` decrypts with the macOS Keychain, so cookie
 importing is macOS-only. Windows is untested.
 
 ## License

@@ -44,11 +44,27 @@ tools to launch out of the list.
 ## Tests
 
 ```sh
-bash extensions/tui-launcher/test/run.sh
+bash extensions/tui-launcher/test/run.sh              # the ranking suite, then the live one
+bash extensions/tui-launcher/test/run.sh --offline    # the ranking suite alone, no live probe
 ```
 
-The suite builds a fixture history shaped like real use — a TUI that sits for
-minutes, a one-shot that returns at once, a build that is long but never a tool — and
-checks what the picker would show. It needs a running Rex (the index includes the
-live server's sessions and the client's own actions), so it skips loudly when there
-is none; CI has none.
+Two suites, because they can check different things.
+
+`test/ranking_test.lua` answers the three history queries from canned rows and
+installs a fake `rex`, so it runs anywhere and never skips. It covers what the Lua
+decides: which programs qualify and why the rest do not (`on the never list`,
+`only 2 run(s)`, `0.14 of runs lasted 2s`, `last ran 220 days ago`, `not installed`),
+the `recent * 3 + runs` order with ties broken by name, the subtitle and run count
+each row shows, one batched availability check, each of the three history queries
+issued once and read-only, and one row per named target for
+`ssh` without repeating the usual line. It cannot tell you whether the SQL returns
+those rows, or whether a real `sqlite3` accepts the query at all: canned data is not the
+authority for SQL semantics.
+
+`test/launcher_test.lua` is that authority. It builds a fixture history shaped like
+real use — a TUI that sits for minutes, a one-shot that returns at once, a build that
+is long but never a tool — with a real `sqlite3`, and reads the live server's
+sessions, the client's own actions and the macOS Applications folders. So it needs a
+running Rex on macOS: it skips loudly when there is no server, and CI has none.
+`--offline` is for deterministic repo-local runs, and skips that half explicitly
+rather than probing for a server.

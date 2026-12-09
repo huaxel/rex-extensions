@@ -48,6 +48,12 @@ rex do resume_doctor quiet=true scope=session --json   # only this session
   changes per session, and the only part safe to widen. The rule is named
   `<program>_local`, so it sits beside a built-in rule of the same name instead of
   replacing it. Twenty panes needing one rule produce one line.
+- **One rule name, one rule.** Because the name comes from the program, two commands
+  from the same program that differ in their words ask for two different lines under
+  one name, and only the last one written would stay. When the report sees that
+  conflict it offers neither line: those panes get advice naming the rule instead, and
+  you decide which commands it should trust. Only lines this report generates are
+  compared — a rule you wrote by hand, or a pane outside the report's scope, is not.
 - **`dir_not_allowed`** gets the folder to add to that rule's `dir`.
 - **`wrapped`, flag reasons, `config_incomplete`** get advice, not a line: whether a
   flag should come back, or whether to drop a sandbox, is a decision.

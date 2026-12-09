@@ -79,10 +79,12 @@ function M.rule_name(program)
   return name .. "_local"
 end
 
--- A trust rule for exactly the command a program reported. Every word is kept
--- literally except a UUID, which becomes rex.match.uuid: that is the part that
--- changes from one session to the next, and the only part safe to widen. A path
--- stays a literal path, so the rule trusts that one agent directory, not any.
+-- A trust rule for exactly the command a program reported, and the name it sets.
+-- Every word is kept literally except a UUID, which becomes rex.match.uuid: that
+-- is the part that changes from one session to the next, and the only part safe
+-- to widen. A path stays a literal path, so the rule trusts that one agent
+-- directory, not any. The name travels with the text so the report can tell when
+-- two generated lines would fight over it, instead of re-reading the Lua.
 function M.rule_for(command)
   if type(command) ~= "table" or #command == 0 then return nil end
   local words = {}
@@ -95,18 +97,20 @@ function M.rule_for(command)
       words[index] = string.format("%q", tostring(word))
     end
   end
+  local name = M.rule_name(command[1])
   return string.format('rex.set("resume.trust.%s", {\n  command = { %s },\n})',
-    M.rule_name(command[1]), table.concat(words, ", "))
+    name, table.concat(words, ", ")), name
 end
 
--- The line that fixes a record, or nil with a sentence saying why there is none.
--- Only reasons whose fix follows from the record alone get a line; the others
--- need a person to decide (a dropped flag, a sandbox) and get advice instead.
+-- The line that fixes a record, a sentence saying why there is none, and the
+-- rule name a generated line sets (nil when there is no line). Only reasons whose
+-- fix follows from the record alone get a line; the others need a person to
+-- decide (a dropped flag, a sandbox) and get advice instead.
 function M.fix_for(record)
   local reason = record.untrusted_reason
   if reason == "no_rule" then
-    local line = M.rule_for(record.reported_command or record.command)
-    if line then return line end
+    local line, name = M.rule_for(record.reported_command or record.command)
+    if line then return line, nil, name end
     return nil, "the record has no command to build a rule from"
   elseif reason == "dir_not_allowed" and record.rule and record.cwd then
     return string.format('rex.set("resume.trust.%s.dir", { %q })  -- add to any folders the rule already lists',
@@ -170,6 +174,7 @@ end
 --   blocked   the program reported, and no rule trusts it: it comes back as a shell
 --   unreported a program runs and never reported: it comes back as a shell
 --   unknown   the terminal would not say
+-- Returns that pane and the rule name its fix would set, when it has a fix.
 function M.diagnose(terminal)
   local result = {
     block_id = terminal.block_id,
@@ -177,6 +182,7 @@ function M.diagnose(terminal)
     session = terminal.session_label,
     label = terminal.label,
   }
+  local fix_name
   local records, err = rex.block.call(TERMINAL_CREATOR, "program_resume_records",
     { block_id = terminal.block_id })
   local process = rex.block.call(TERMINAL_CREATOR, "process", { block_id = terminal.block_id }) or {}
@@ -201,9 +207,9 @@ function M.diagnose(terminal)
       result.status = "blocked"
       result.reason = record.untrusted_reason
       result.detail = REASONS[record.untrusted_reason] or tostring(record.untrusted_reason)
-      result.fix, result.advice = M.fix_for(record)
+      result.fix, result.advice, fix_name = M.fix_for(record)
     end
-    return result
+    return result, fix_name
   end
 
   local name = basename(foreground.name or foreground.argv0 or "")
@@ -236,11 +242,34 @@ function M.report(ctx, scope)
     if session_id == nil then raise("scope=session needs to run from a session") end
   end
 
-  local panes, counts, fixes, seen = {}, {}, {}, {}
+  local panes, counts, names, destinations = {}, {}, {}, {}
   for _, terminal in ipairs(M.terminals(session_id)) do
-    local pane = M.diagnose(terminal)
+    local pane, fix_name = M.diagnose(terminal)
     panes[#panes + 1] = pane
+    names[#panes] = fix_name
     counts[pane.status] = (counts[pane.status] or 0) + 1
+    -- A rule name holds one rule: the last `rex.set` of a name replaces the
+    -- ones before it. Remember the first generated line per name, and note when
+    -- another pane needs a different one, so neither is offered for pasting.
+    if pane.fix ~= nil and fix_name ~= nil then
+      local entry = destinations[fix_name]
+      if entry == nil then
+        destinations[fix_name] = { text = pane.fix }
+      elseif entry.text ~= pane.fix then
+        entry.clash = true
+      end
+    end
+  end
+
+  local fixes, seen = {}, {}
+  for index, pane in ipairs(panes) do
+    local name = names[index]
+    if name ~= nil and destinations[name].clash then
+      pane.fix = nil
+      pane.advice = string.format(
+        "no line is offered: another pane needs a different rule under the same name (resume.trust.%s), and only the last rule written for a name stays; review which commands the %s rule should trust, then write one rule that covers them",
+        name, name)
+    end
     -- Twenty agents in twenty worktrees need one rule, not twenty copies of it.
     if pane.fix and not seen[pane.fix] then
       seen[pane.fix] = true
