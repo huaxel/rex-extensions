@@ -8,6 +8,10 @@
 #   * a single-extension line written by the old installer is replaced, not
 #     left to register the same actions twice;
 #   * a config Rex rejects is left exactly as it was;
+#   * a config that already loads the collection in its own words -- a managed
+#     file's `pcall(require, "rex-extensions")` -- is left byte for byte as it
+#     is and still counts as loaded, while one that does not load it and cannot
+#     be written is refused before the first link;
 #   * a directory where a symlink belongs is not touched;
 #   * a destination this installer did not make -- a file, a directory, a link
 #     into another checkout, a dangling link -- stops the run before a single
@@ -415,6 +419,58 @@ else
     pass "the installer refuses to create a config Rex rejects"
 fi
 expect_absent "$tmp/config/rex/init.lua" "no half-written init.lua is left"
+
+echo
+echo "== a config that already loads the collection in its own words is left alone"
+# What a managed account looks like: home-manager writes its own line -- a
+# `pcall(require, "rex-extensions")`, not the installer's -- and the file is a
+# read-only symlink into a store. Neither is a reason to add a second setup call,
+# and neither is a reason to fail.
+fresh_account
+own_dir "$tmp/managed"
+cat >"$tmp/managed/init.lua" <<'MANAGED'
+local available, collection = pcall(require, "rex-extensions")
+if not available then
+  error(collection, 0)
+end
+collection.setup{}
+MANAGED
+chmod 444 "$tmp/managed/init.lua"
+rm -f -- "$tmp/config/rex/init.lua"
+ln -s -- "$tmp/managed/init.lua" "$tmp/config/rex/init.lua"
+cp -- "$tmp/managed/init.lua" "$tmp/managed.before"
+if out=$(install_into 2>&1); then
+    pass "it succeeds"
+else
+    fail "it succeeds" "$out"
+fi
+expect_says "already loads the collection" "and says the collection is already loaded"
+if cmp -s "$tmp/managed.before" "$tmp/managed/init.lua"; then
+    pass "the managed file is byte for byte what it was"
+else
+    fail "the managed file is byte for byte what it was" "$(cat "$tmp/managed/init.lua")"
+fi
+expect_link "$tmp/config/rex/init.lua" "$tmp/managed/init.lua" "and the config is still the link it was"
+expect_link "$tmp/config/rex/appearance" "$root/extensions/appearance" "the extensions are linked all the same"
+
+echo
+echo "== a config it cannot write is refused before the first link"
+# The line is missing and the file is a read-only symlink into a store: there is
+# no way to add it, so the run stops before a link is made rather than after two
+# thirds of them.
+fresh_account
+own_dir "$tmp/managed"
+printf '%s\n' '-- a managed config with no collection line in it' >"$tmp/managed/init.lua"
+chmod 444 "$tmp/managed/init.lua"
+rm -f -- "$tmp/config/rex/init.lua"
+ln -s -- "$tmp/managed/init.lua" "$tmp/config/rex/init.lua"
+refuse_install "the installer refuses a config it cannot write"
+expect_says "does not load the collection and is not writable" "and says the file cannot be written"
+expect_says "Add this line to it yourself" "and gives the line to add"
+expect_absent "$tmp/config/rex/rex-extensions" "the collection was not linked first"
+expect_absent "$tmp/config/rex/appearance" "nor any extension"
+expect_absent "$tmp/prefix" "nothing was made under the prefix at all"
+expect_no_change
 
 echo
 echo "== a directory where a symlink belongs is not deleted"

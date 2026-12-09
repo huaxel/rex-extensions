@@ -23,6 +23,11 @@
 # touched. A link it already made is left as it is. In both directions the
 # remedy is the same: look at the file, then move it yourself.
 #
+# The config file is checked in that same pass. A file that already loads the
+# collection -- in its own words, as a managed config does -- is left exactly
+# as it is; one that does not, and cannot be written, is refused before a single
+# link is made rather than failing halfway with a shell error.
+#
 # Every destination is passed to the checks and to the linking as an argument:
 # there is no line-per-link text in between, so a path with a space, a tab or a
 # newline in it is used whole. An extension is one directory in extensions/:
@@ -232,6 +237,38 @@ while [ "$want" -le "$link_count" ]; do
     want=$((want + 1))
 done
 
+# 4b. The load line, before anything is linked. Writing it needs a writable
+#     file and a directory a backup can be made in. A managed config is often a
+#     read-only symlink into a store, and finding that out after the links are
+#     in place is the half-install the checks around this one exist to prevent.
+#
+#     The wording is the config's own business: home-manager, chezmoi and a
+#     person's own file each write their own line -- `pcall(require,
+#     "rex-extensions")` rather than the installer's one -- and a second `setup`
+#     call beside theirs would register every action twice. So a line that
+#     requires the module by name counts as already loaded, whatever surrounds
+#     it. A form this misses (a `require` split over two lines) is appended to,
+#     which the writability check below still covers.
+loads_collection() {
+    grep -qE "require.*[\"']rex-extensions[\"']" "$config_file" 2>/dev/null
+}
+
+require_writable_config() {
+    loads_collection && return 0
+    if [ -e "$config_file" ] || [ -L "$config_file" ]; then
+        [ -w "$config_file" ] ||
+            fail "$config_file does not load the collection and is not writable. Add this line to it yourself, then run this again: $line"
+    fi
+    dir=$config_dir
+    while [ ! -e "$dir" ] && [ "$dir" != "/" ]; do
+        dir=$(dirname -- "$dir")
+    done
+    [ -w "$dir" ] ||
+        fail "$dir is not writable, so $config_file cannot be created or replaced. Make it writable, or add this line to the file yourself: $line"
+    return 0
+}
+require_writable_config
+
 # Every destination is one of three things: nothing there, this installer's own
 # link, or somebody else's work. The last one stops the run here, before a
 # directory is made, a link is written or the config is touched, so a
@@ -283,7 +320,7 @@ fi
 #    extension later does not touch the file again. A line written by the
 #    single-extension installer is replaced, not left beside it: two setup calls
 #    would register every action twice.
-if grep -qF -- "$line" "$config_file" 2>/dev/null; then
+if loads_collection; then
     echo "$config_file already loads the collection"
 else
     backup="$config_file.before-rex-extensions"

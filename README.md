@@ -76,6 +76,12 @@ instead of being split into two paths. Two links on one destination — the same
 named twice, two extensions shipping the same helper name, an extension called
 `rex-extensions` — are refused in that same pass, before the first link is made.
 
+A config that already loads the collection is left exactly as it is, in whatever words it
+says so: a managed file's `pcall(require, "rex-extensions")` counts, and the installer never
+puts a second `setup` call beside it. If it cannot add the line at all — a read-only file in
+a store, say — it names the file and stops before the first link, so a refusal to write
+costs nothing either.
+
 Name extensions to install only those, and use the same variables as before for a
 different prefix or another account's config:
 
