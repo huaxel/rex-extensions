@@ -202,7 +202,9 @@ bash test/run.sh
 
 The runner checks the scope trap (`test/scope_check.py` rejects a name read above the
 `local` that declares it), the module list (`test/manifest_check.py`), the relative links
-between the READMEs (`test/links_check.py`), the collection module itself, then each
+between the READMEs (`test/links_check.py`), programs run by a path a host may lack —
+`/bin/test` is not on NixOS, so run tools by name (`test/tool_paths_check.py`) — the
+collection module itself, then each
 extension's `test/run.sh`, shellcheck, the Python helpers, and the installer against a
 temporary account — including a fresh load of the installed config after every install and
 removal (`test/installed_loader.lua`), which is what catches an extension loading from the

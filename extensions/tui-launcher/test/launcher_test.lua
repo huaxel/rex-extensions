@@ -60,7 +60,7 @@ for _, run in ipairs(RUNS) do
   end
 end
 
-local sqlite = "/usr/bin/sqlite3"
+local sqlite = "sqlite3"
 local fixture = table.concat({
   "drop table if exists history;",
   "create table history (id text primary key, command text not null, timestamp integer not null,",

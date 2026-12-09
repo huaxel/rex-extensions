@@ -31,7 +31,7 @@ local function fresh(opts)
   for name, value in pairs(opts or {}) do merged[name] = value end
   -- The module checks that the binary is executable before it opens a pane, so
   -- the stand-in path has to pass that probe too.
-  fake:on_exec("/bin/test -x " .. merged.binary, { ok = true, stdout = "" })
+  fake:on_exec("test -x " .. merged.binary, { ok = true, stdout = "" })
   local M = t.load_module(merged)
   local session = fake:add_session()
   fake:add_block(session, "block:1", "Ladybird")
@@ -283,9 +283,9 @@ do
   local M = fresh()
   local chrome = fake.tmp .. "/chrome/History"
   local ladybird = fake.tmp .. "/profile/data/History.db"
-  fake:on_exec("/bin/test -r " .. chrome, { ok = true, stdout = "" })
-  fake:on_exec("/bin/test -r " .. ladybird, { ok = true, stdout = "" })
-  fake:on_exec("/usr/bin/sqlite3", function(argv)
+  fake:on_exec("test -r " .. chrome, { ok = true, stdout = "" })
+  fake:on_exec("test -r " .. ladybird, { ok = true, stdout = "" })
+  fake:on_exec("sqlite3", function(argv)
     if argv[#argv]:find(" from urls", 1, true) then
       return { ok = true, stdout = table.concat({
         "https://a.example/\tA",

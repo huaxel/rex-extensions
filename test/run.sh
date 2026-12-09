@@ -35,6 +35,9 @@ step "scope check" python3 test/scope_check.py init.lua extensions/*/init.lua
 step "manifest check" python3 test/manifest_check.py
 # The READMEs point into each other by relative path, and a collection moves files.
 step "link check" python3 test/links_check.py
+# `/bin/test` is not on NixOS; a probe run by that path fails as if its answer
+# were "no". Run portable tools by name so PATH finds them.
+step "tool path check" python3 test/tool_paths_check.py init.lua extensions/*/init.lua
 
 if lua=$(find_lua); then
     step "collection contract" "$lua" test/collection_test.lua

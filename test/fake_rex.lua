@@ -147,7 +147,7 @@ function Fake:api()
         if type(handler) == "function" then return handler(argv) end
         return handler
       end
-      if argv[1] == "/bin/mkdir" then
+      if argv[1] == "mkdir" then
         -- Creating a directory is the one side effect worth reproducing.
         os.execute("mkdir -p " .. shell_quote(argv[#argv]))
         return { ok = true, stdout = "" }

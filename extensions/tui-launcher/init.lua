@@ -85,7 +85,7 @@ end
 
 local function sqlite()
   for _, candidate in ipairs{ "/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3" } do
-    local probe = rex.exec({ "/bin/test", "-x", candidate })
+    local probe = rex.exec({ "test", "-x", candidate })
     if probe and probe.ok then return candidate end
   end
   local found = exec_ok("/bin/sh", "-lc", "command -v sqlite3")
@@ -109,7 +109,7 @@ end
 local function read_history()
   local binary, err = sqlite()
   if not binary then return nil, err end
-  local probe = rex.exec({ "/bin/test", "-f", HISTORY_DB })
+  local probe = rex.exec({ "test", "-f", HISTORY_DB })
   if not probe or not probe.ok then return nil, "no history database at " .. HISTORY_DB end
 
   local rows_text, query_err = exec_ok(binary, "-readonly", "-json", HISTORY_DB,
@@ -247,7 +247,7 @@ local function terminal_cwd(block_id)
   if not path then return nil end
   host = host:lower()
   if host ~= "" and host ~= "localhost" then
-    local name = (exec_ok("/bin/hostname") or ""):match("^%s*(%S+)")
+    local name = (exec_ok("hostname") or ""):match("^%s*(%S+)")
     local alias = (exec_ok("/usr/sbin/scutil", "--get", "LocalHostName") or ""):match("^%s*(%S+)")
     if not name or (host ~= name:lower() and (not alias or host ~= alias:lower() .. ".local")) then
       return nil
@@ -309,9 +309,9 @@ local function route_text(text)
   end
   local path = expand_home(text)
   if path:sub(1, 1) == "/" then
-    local directory = rex.exec({ "/bin/test", "-d", path })
+    local directory = rex.exec({ "test", "-d", path })
     if directory and directory.ok then return { kind = "folder", path = path } end
-    local file = rex.exec({ "/bin/test", "-f", path })
+    local file = rex.exec({ "test", "-f", path })
     if file and file.ok then
       return { kind = "folder", path = (path:match("^(.*)/[^/]*$") or "/") }
     end

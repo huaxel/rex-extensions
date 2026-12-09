@@ -17,7 +17,7 @@ local PORT_FILE = STATE_DIR .. "/port"
 local TABS_FILE = STATE_DIR .. "/tabs"
 
 local function executable(path)
-  local probe = rex.exec({ "/bin/test", "-x", path })
+  local probe = rex.exec({ "test", "-x", path })
   return probe ~= nil and probe.ok
 end
 
@@ -104,7 +104,7 @@ local function run(argv, timeout)
 end
 
 local function file_is_readable(path)
-  local result = rex.exec({ "/bin/test", "-r", path })
+  local result = rex.exec({ "test", "-r", path })
   return result ~= nil and result.ok
 end
 
@@ -112,7 +112,7 @@ end
 -- its own copy, and immutable=1 also keeps us from touching its WAL.
 local function history_rows(database, query)
   if not file_is_readable(database) then return nil end
-  return run({ "/usr/bin/sqlite3", "-separator", "\t", "-noheader", "file:" .. database .. "?immutable=1", query })
+  return run({ "sqlite3", "-separator", "\t", "-noheader", "file:" .. database .. "?immutable=1", query })
 end
 
 local function split_rows(stdout)
@@ -228,7 +228,7 @@ local function remembered_block()
 end
 
 local function write_state(path, value)
-  rex.exec({ "/bin/mkdir", "-p", STATE_DIR })
+  rex.exec({ "mkdir", "-p", STATE_DIR })
   local file = io.open(path, "w")
   if not file then return end
   file:write(tostring(value), "\n")
@@ -358,7 +358,7 @@ local function live_tabs(tabs)
 end
 
 function write_tabs(tabs)
-  rex.exec({ "/bin/mkdir", "-p", STATE_DIR })
+  rex.exec({ "mkdir", "-p", STATE_DIR })
   local file = io.open(TABS_FILE, "w")
   if not file then return end
   for _, tab in ipairs(tabs) do
